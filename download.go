@@ -164,7 +164,7 @@ func (d download) verify(path string) error {
 	defer f.Close()
 	head := make([]byte, len(d.magic))
 	if _, err := io.ReadFull(f, head); err != nil || string(head) != d.magic {
-		return fmt.Errorf("%s: this is not a Windows installer file", d.name)
+		return fmt.Errorf("%s: this is not the expected kind of file", d.name)
 	}
 	if d.sha256 == "" {
 		return nil

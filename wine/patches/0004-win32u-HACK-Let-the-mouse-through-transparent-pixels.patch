@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lebi raja <130662829+lebiraja@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:42:10 +0530
+Subject: [PATCH 4/5] win32u: HACK: Let the mouse through transparent pixels of
+ layered windows.
+
+UiPath Studio keeps large, mostly transparent layered windows above its main
+window. Windows ignores fully transparent pixels in hit tests, Wine did not, so
+these windows swallowed every click.
+---
+ dlls/win32u/dce.c | 75 +++++++++++++++++++++++++++++++++++++++++++++++
+ server/window.c   | 21 +++++++++++++
+ 2 files changed, 96 insertions(+)
+
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index 0aa02b3..fcce9cd 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -614,6 +614,79 @@ void window_surface_unlock( struct window_surface *surface )
+     pthread_mutex_unlock( &surface->mutex );
+ }
+ 
++/* HACK: keep in sync with server/window.c */
++#define SET_WINDOW_REGION_HIT_TEST 2
++
++/* Tell the server which pixels of a layered window are visible. Like on Windows, mouse
++ * events go through the other ones, to whatever window is below. */
++static void update_layered_hit_region( struct window_surface *surface, const BITMAPINFO *info, const BYTE *bits )
++{
++    static const UINT max_rects = 16384;
++    UINT x, y, start, count = 0, size = 0, band = 0, prev_band = 0, prev_count = 0;
++    UINT width, height, stride;
++    RECT *rects = NULL, *tmp, empty = {0};
++
++    if (bits && (surface->alpha_mask || surface->color_key != CLR_INVALID))
++    {
++        width = info->bmiHeader.biWidth;
++        height = abs( info->bmiHeader.biHeight );
++        stride = info->bmiHeader.biSizeImage / height;
++
++        for (y = 0; y < height; y++, bits += stride)
++        {
++            band = count;
++            for (x = 0; x < width; x++)
++            {
++                if (!(x & 7) && !bits[x / 8]) { x += 7; continue; }
++                if (!(bits[x / 8] & (0x80 >> (x & 7)))) continue;
++                for (start = x; x < width && (bits[x / 8] & (0x80 >> (x & 7))); x++) /* nothing */;
++                if (count == size)
++                {
++                    size = max( size * 2, 64 );
++                    if (size > max_rects || !(tmp = realloc( rects, size * sizeof(*rects) ))) goto whole;
++                    rects = tmp;
++                }
++                SetRect( &rects[count++], start, y, x, y + 1 );
++            }
++
++            /* merge with the previous band if it has the same columns and is adjacent */
++            if (count > band && count - band == prev_count && rects[prev_band].bottom == y)
++            {
++                UINT i;
++                for (i = 0; i < prev_count; i++)
++                    if (rects[prev_band + i].left != rects[band + i].left ||
++                        rects[prev_band + i].right != rects[band + i].right) break;
++                if (i == prev_count)
++                {
++                    for (i = 0; i < prev_count; i++) rects[prev_band + i].bottom = y + 1;
++                    count = band;
++                    continue;
++                }
++            }
++            prev_band = band;
++            prev_count = count - band;
++        }
++        if (!count) tmp = &empty, count = 1;  /* fully transparent */
++        else tmp = rects;
++    }
++    else
++    {
++    whole:
++        tmp = NULL;
++        count = 0;
++    }
++
++    SERVER_START_REQ( set_window_region )
++    {
++        req->window = wine_server_user_handle( surface->hwnd );
++        req->redraw = SET_WINDOW_REGION_HIT_TEST;
++        if (count) wine_server_add_data( req, tmp, count * sizeof(*tmp) );
++        wine_server_call( req );
++    }
++    SERVER_END_REQ;
++    free( rects );
++}
++
+ void window_surface_flush( struct window_surface *surface )
+ {
+     char color_buf[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
+@@ -638,6 +711,8 @@ void window_surface_flush( struct window_surface *surface )
+         BOOL shape_changed = update_surface_shape( surface, &surface->rect, &dirty, color_info, color_bits );
+         void *shape_bits = window_surface_get_shape( surface, shape_info );
+ 
++        if (shape_changed) update_layered_hit_region( surface, shape_info, shape_bits );
++
+         TRACE( "Flushing hwnd %p, surface %p %s, bounds %s, dirty %s\n", surface->hwnd, surface,
+                wine_dbgstr_rect( &surface->rect ), wine_dbgstr_rect( &surface->bounds ), wine_dbgstr_rect( &dirty ) );
+ 
+diff --git a/server/window.c b/server/window.c
+index a385525..7d9748f 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -52,6 +52,10 @@ enum property_type
+ };
+ 
+ 
++/* HACK: set_window_region 'redraw' value that only sets which pixels react to the mouse.
++ * This avoids a change to the server protocol. Keep in sync with dlls/win32u/dce.c. */
++#define SET_WINDOW_REGION_HIT_TEST 2
++
+ struct window
+ {
+     struct object    obj;             /* object header */
+@@ -71,6 +75,7 @@ struct window
+     struct rectangle surface_rect;    /* window surface rectangle (relative to parent client area) */
+     struct rectangle client_rect;     /* client rectangle (relative to parent client area) */
+     struct region   *win_region;      /* region for shaped windows (relative to window rect) */
++    struct region   *hit_region;      /* visible pixels of a layered window (relative to window rect) */
+     struct region   *update_region;   /* update region (relative to window rect) */
+     unsigned int     is_linked : 1;   /* is it linked into the parent z-order list? */
+     unsigned int     is_layered : 1;  /* has layered info been set? */
+@@ -147,6 +152,7 @@ static void window_destroy( struct object *obj )
+         release_object( win->parent );
+     }
+ 
++    if (win->hit_region) free_region( win->hit_region );
+     if (win->win_region) free_region( win->win_region );
+     if (win->update_region) free_region( win->update_region );
+     if (win->class) release_class( win->class );
+@@ -738,6 +744,7 @@ static struct window *create_window( struct window *parent, struct window *owner
+     win->class          = class;
+     win->atom           = atom;
+     win->win_region     = NULL;
++    win->hit_region     = NULL;
+     win->update_region  = NULL;
+     win->is_linked      = 0;
+     win->is_layered     = 0;
+@@ -990,6 +997,9 @@ static int is_point_in_window( struct window *win, int *x, int *y, unsigned int
+     if (win->win_region &&
+         !point_in_region( win->win_region, *x - win->window_rect.left, *y - win->window_rect.top ))
+         return 0;  /* not in window region */
++    if (is_layered( win ) && win->hit_region &&
++        !point_in_region( win->hit_region, *x - win->window_rect.left, *y - win->window_rect.top ))
++        return 0;  /* on a transparent pixel */
+     return 1;
+ }
+ 
+@@ -3097,6 +3107,12 @@ DECL_HANDLER(set_window_region)
+             return;
+         if (is_rtl( win )) mirror_region( &win->window_rect, region );
+     }
++    if (req->redraw == SET_WINDOW_REGION_HIT_TEST)
++    {
++        if (win->hit_region) free_region( win->hit_region );
++        win->hit_region = region;
++        return;
++    }
+     set_window_region( win, region, req->redraw );
+ }
+ 
+@@ -3203,6 +3219,11 @@ void set_window_rect_visible( user_handle_t window, struct rectangle rect )
+             offset_rect( &tmp, -ptr->window_rect.left, -ptr->window_rect.top );
+             if (!rect_in_region( ptr->win_region, &tmp )) continue;
+         }
++        else if (is_layered( ptr ) && ptr->hit_region)
++        {
++            offset_rect( &tmp, -ptr->window_rect.left, -ptr->window_rect.top );
++            if (!rect_in_region( ptr->hit_region, &tmp )) continue;
++        }
+         /* found a window obscuring the rectangle, now move win above this one */
+         /* making sure to not violate the topmost rule */
+         if (!is_topmost( ptr ) || is_topmost( win ))

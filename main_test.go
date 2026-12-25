@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -99,6 +100,7 @@ func TestUninstall(t *testing.T) {
 		}
 		project := filepath.Join(p.projects, "Bot", "Main.xaml")
 		write(t, project, "work")
+		write(t, p.icon(), "<svg/>")
 		// A stub wineserver keeps the test independent of an installed Wine.
 		stub := filepath.Join(t.TempDir(), "wineserver")
 		if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
@@ -110,6 +112,9 @@ func TestUninstall(t *testing.T) {
 		if (err == nil) != tc.removed || exists(p.data) == tc.removed {
 			t.Errorf("answer %q: err=%v, data still there=%v", tc.answer, err, exists(p.data))
 		}
+		if exists(p.icon()) == tc.removed {
+			t.Errorf("answer %q: icon still there=%v", tc.answer, !tc.removed)
+		}
 		if !exists(project) || !exists(precious) {
 			t.Fatalf("answer %q deleted user files", tc.answer)
 		}
@@ -118,6 +123,8 @@ func TestUninstall(t *testing.T) {
 
 func TestMapFontsSkipsMissingAndRepeats(t *testing.T) {
 	p := testPaths(t)
+	t.Setenv("SCHRODINGER_WINE", "")
+	write(t, filepath.Join(p.wine(), "share/fonts/tahoma.ttf"), "tahoma")
 	fonts := filepath.Join(p.home, ".local/share/fonts")
 	write(t, filepath.Join(fonts, "a.ttf"), "")
 	if err := os.MkdirAll(filepath.Join(p.prefix(), "dosdevices"), 0o755); err != nil {
@@ -130,6 +137,9 @@ func TestMapFontsSkipsMissingAndRepeats(t *testing.T) {
 	}
 	if got, _ := os.Readlink(filepath.Join(p.prefix(), "dosdevices", "x:")); got != fonts {
 		t.Errorf("x: points to %q", got)
+	}
+	if !exists(filepath.Join(p.prefix(), "dosdevices", "u:", "fonts", "tahoma.ttf")) {
+		t.Error("Wine's own fonts have no Windows path")
 	}
 	if _, err := os.Lstat(filepath.Join(p.prefix(), "dosdevices", "w:")); !os.IsNotExist(err) {
 		t.Error("w: was mapped although ~/.fonts does not exist")
@@ -160,7 +170,7 @@ func TestFetch(t *testing.T) {
 		"good":         {good, hash, 200, ""},
 		"no checksum":  {good, "", 200, ""},
 		"bad checksum": {good, strings.Repeat("0", 64), 200, "checksum mismatch"},
-		"html page":    {"<html>login</html>", "", 200, "not a Windows installer"},
+		"html page":    {"<html>login</html>", "", 200, "not the expected kind of file"},
 		"not found":    {"", "", 404, "404"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -345,14 +355,133 @@ func TestWineEnvReplacesInheritedPrefix(t *testing.T) {
 	}
 }
 
-func TestWineMajor(t *testing.T) {
-	for in, want := range map[string]int{"wine-11.23\n": 11, "wine-9.0 (Staging)": 9, "wine-10.0-rc1": 10} {
-		if got, ok := wineMajor(in); !ok || got != want {
-			t.Errorf("wineMajor(%q) = %d, %v", in, got, ok)
+func TestWpfSettings(t *testing.T) {
+	reg := wpfSettings("Liberation Sans")
+	for _, want := range []string{"REGEDIT4\n", `"DisableHWAcceleration"=dword:00000001`, `"Arial"="Liberation Sans"`, `"Path"="U:\\fonts"`} {
+		if !strings.Contains(reg, want) {
+			t.Errorf("settings lack %q:\n%s", want, reg)
 		}
 	}
-	if _, ok := wineMajor("proton"); ok {
-		t.Error("nonsense version was accepted")
+	if strings.Contains(wpfSettings(""), "Arial") {
+		t.Error("a real Arial would be replaced")
+	}
+}
+
+// Without a stand-in for Arial, Studio ends itself while it opens a project.
+func TestArialSubstitute(t *testing.T) {
+	for families, want := range map[string]string{
+		"Noto Sans\nArial,Arial Black\n":                        "",
+		"DejaVu Sans,DejaVu Sans Light\nLiberation Sans\n":      "Liberation Sans",
+		"DejaVu Sans,DejaVu Sans Condensed\nArial Unicode MS\n": "DejaVu Sans",
+		"": "Tahoma",
+	} {
+		if got := arialSubstitute(families); got != want {
+			t.Errorf("arialSubstitute(%q) = %q, want %q", families, got, want)
+		}
+	}
+}
+
+func TestMissingLibs(t *testing.T) {
+	var cache strings.Builder
+	cache.WriteString("42 libs found in cache `/etc/ld.so.cache'\n")
+	for _, lib := range hostLibs {
+		cache.WriteString("\t" + lib + " (libc6,x86-64) => /usr/lib/" + lib + "\n")
+	}
+	if got := missingLibs(cache.String()); len(got) != 0 {
+		t.Errorf("reported as missing: %q", got)
+	}
+	only32 := strings.ReplaceAll(cache.String(), "libgnutls.so.30 (libc6,x86-64)", "libgnutls.so.30 (libc6)")
+	if got := missingLibs(only32); !slices.Equal(got, []string{"libgnutls.so.30"}) {
+		t.Errorf("missing = %q, want only the library that's there for 32-bit", got)
+	}
+}
+
+func wineArchive(t *testing.T, files ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, f := range files {
+		write(t, filepath.Join(dir, "build", f), "#!/bin/sh\n")
+	}
+	archive := filepath.Join(dir, "wine.tar.xz")
+	if out, err := exec.Command("tar", "-cJf", archive, "-C", dir, "build").CombinedOutput(); err != nil {
+		t.Skipf("tar with xz is needed: %v %s", err, out)
+	}
+	return archive
+}
+
+func TestUnpackWineReplacesOldBuild(t *testing.T) {
+	p := testPaths(t)
+	old := filepath.Join(p.data, "wine-0.1", "bin", "wine")
+	write(t, old, "")
+
+	if err := unpackWine(context.Background(), wineArchive(t, "README"), p); err == nil {
+		t.Error("an archive without Wine was accepted")
+	}
+	if !exists(old) || exists(p.wine()) {
+		t.Error("a bad archive changed the installed build")
+	}
+
+	if err := unpackWine(context.Background(), wineArchive(t, "bin/wine", "bin/wineserver"), p); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(wineBin(p)) || exists(old) {
+		t.Errorf("new build there: %v, old build there: %v", exists(wineBin(p)), exists(old))
+	}
+	if left, _ := filepath.Glob(filepath.Join(p.data, ".wine-*")); len(left) > 0 {
+		t.Errorf("temporary files left behind: %q", left)
+	}
+}
+
+func TestWineBinaries(t *testing.T) {
+	p := testPaths(t)
+	t.Setenv("SCHRODINGER_WINE", "")
+	if got := wineBin(p); !strings.HasPrefix(got, p.data) {
+		t.Errorf("wineBin = %q, want Schrodinger's own build", got)
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"wine", "wineserver"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("SCHRODINGER_WINE", filepath.Join(dir, "wine"))
+	if got := wineserverBin(p); got != filepath.Join(dir, "wineserver") {
+		t.Errorf("wineserverBin = %q, want the one next to wine", got)
+	}
+}
+
+// Studio must be asked to close before it's ended, or it can lose its sign-in.
+func TestStopAsksBeforeEnding(t *testing.T) {
+	p := testPaths(t)
+	if err := os.MkdirAll(p.driveC(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	for name, script := range map[string]string{
+		"wine":       "echo wine $* >>" + calls,
+		"wineserver": "echo wineserver $* >>" + calls + "\n[ $1 != -k0 ] || exit ${NOT_RUNNING:-0}",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("SCHRODINGER_WINE", filepath.Join(dir, "wine"))
+	if err := stopAll(p); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(calls)
+	if want := "wineserver -k0\nwine wineboot --end-session\nwineserver -k\n"; string(got) != want {
+		t.Errorf("calls:\n%swant:\n%s", got, want)
+	}
+
+	os.Remove(calls)
+	t.Setenv("NOT_RUNNING", "1")
+	if err := stopAll(p); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(calls); string(got) != "wineserver -k0\n" {
+		t.Errorf("Wine was started just to stop it: %s", got)
 	}
 }
 
@@ -372,5 +501,22 @@ func TestCLIHelpAndUnknown(t *testing.T) {
 	}
 	if err := cli(context.Background(), []string{"nope"}, strings.NewReader(""), &out); err == nil {
 		t.Error("unknown command was accepted")
+	}
+}
+
+func TestPackageCommand(t *testing.T) {
+	for name, tc := range map[string]struct{ osRelease, want string }{
+		"debian":   {"PRETTY_NAME=\"Debian GNU/Linux 12\"\nID=debian\n", "sudo apt "},
+		"mint":     {"ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n", "sudo apt "},
+		"fedora":   {"ID=fedora\n", "sudo dnf "},
+		"cachyos":  {"ID=cachyos\nID_LIKE=arch\n", "sudo pacman "},
+		"opensuse": {"ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n", "sudo zypper "},
+	} {
+		if got := packageCommand(tc.osRelease); !strings.HasPrefix(got, tc.want) {
+			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
+	}
+	if got := packageCommand("ID=nixos\n"); got != "" {
+		t.Errorf("unknown distribution: got %q", got)
 	}
 }

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Schrodinger logo: a cat in a box, drawn as the letter psi">
+  <rect width="128" height="128" rx="28" fill="#1d1b26"/>
+  <path d="M30 26 L48 41 Q64 36 80 41 L98 26 V58 A34 32 0 0 1 30 58 Z" fill="#f4efe3"/>
+  <circle cx="50" cy="58" r="5" fill="#1d1b26"/>
+  <path d="M73 53 l10 10 M83 53 l-10 10" stroke="#1d1b26" stroke-width="4" stroke-linecap="round"/>
+  <path d="M64 66 V76 M54 69 Q55 77 64 77 Q73 77 74 69" fill="none" stroke="#1d1b26" stroke-width="4" stroke-linecap="round"/>
+  <path d="M18 80 H110 L102 110 H26 Z" fill="#58c9a3"/>
+  <path d="M18 80 H110 L108 88 H20 Z" fill="#3aa884"/>
+</svg>

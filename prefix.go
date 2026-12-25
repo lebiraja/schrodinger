@@ -10,8 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"github.com/lebiraja/schrodinger/wine"
 )
 
 // wineEnv builds the environment for a Wine command. winemenubuilder stays off so Wine
@@ -34,34 +32,21 @@ func wineEnv(base []string, p paths, extraOverrides string) []string {
 	return append(env, "WINEPREFIX="+p.prefix(), "WINEDLLOVERRIDES="+overrides)
 }
 
-func wineBin() string {
-	if v := os.Getenv("SCHRODINGER_WINE"); v != "" {
-		return v
-	}
-	return "wine"
-}
-
 // hidden wraps a Wine command in a virtual display when Xvfb is available, so setup
 // steps don't flash windows on the desktop.
-func hidden(ctx context.Context, args ...string) *exec.Cmd {
-	args = append([]string{wineBin()}, args...)
+func hidden(ctx context.Context, p paths, args ...string) *exec.Cmd {
+	args = append([]string{wineBin(p)}, args...)
 	if x, err := exec.LookPath("xvfb-run"); err == nil {
 		args = append([]string{x, "-a"}, args...)
 	}
 	return exec.CommandContext(ctx, args[0], args[1:]...)
 }
 
-func wineserver(p paths, flag string) error {
-	cmd := exec.Command("wineserver", flag)
-	cmd.Env = wineEnv(os.Environ(), p, "")
-	return cmd.Run()
-}
-
 func createPrefix(ctx context.Context, p paths, log io.Writer) error {
 	if err := os.MkdirAll(p.data, 0o755); err != nil {
 		return err
 	}
-	cmd := hidden(ctx, "wineboot", "-i")
+	cmd := hidden(ctx, p, "wineboot", "-i")
 	cmd.Env = wineEnv(os.Environ(), p, "mscoree=;mshtml=") // no Mono or Gecko prompts
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Run(); err != nil {
@@ -73,10 +58,7 @@ func createPrefix(ctx context.Context, p paths, log io.Writer) error {
 	if err := isolate(p); err != nil {
 		return fmt.Errorf("isolate Wine prefix: %w", err)
 	}
-	if err := mapFonts(p); err != nil {
-		return fmt.Errorf("map fonts: %w", err)
-	}
-	return installPatchedDLLs(p)
+	return nil
 }
 
 // isolate cuts the links Wine makes from the prefix to the real home folder and to "/".
@@ -123,14 +105,15 @@ func isolate(p paths) error {
 	return nil
 }
 
-// mapFonts gives host font folders a drive letter. WPF crashes on any font that Wine
-// knows about but that has no Windows path.
+// mapFonts gives font folders a drive letter. WPF crashes on any font that Wine knows about
+// but that has no Windows path. Wine's own fonts are in u:, see wpfSettings.
 func mapFonts(p paths) error {
 	for drive, dir := range map[string]string{
 		"y:": "/usr/share",
 		"x:": filepath.Join(p.home, ".local/share/fonts"),
 		"w:": filepath.Join(p.home, ".fonts"),
 		"v:": "/usr/local/share/fonts",
+		"u:": filepath.Join(p.wine(), "share"),
 	} {
 		link := filepath.Join(p.prefix(), "dosdevices", drive)
 		if err := os.Remove(link); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -140,20 +123,6 @@ func mapFonts(p paths) error {
 			continue
 		}
 		if err := os.Symlink(dir, link); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func installPatchedDLLs(p paths) error {
-	for dir, dll := range map[string][]byte{"syswow64": wine.Taskschd32, "system32": wine.Taskschd64} {
-		dst := filepath.Join(p.driveC(), "windows", dir, "taskschd.dll")
-		// Remove first: in some setups this is a link into the system's Wine.
-		if err := os.Remove(dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if err := os.WriteFile(dst, dll, 0o644); err != nil {
 			return err
 		}
 	}

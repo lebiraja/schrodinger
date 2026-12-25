@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +18,9 @@ const (
 
 	updateAgentExe = `C:\Program Files\UiPath\Studio\UiPath.UpdateService.Agent.exe`
 )
+
+//go:embed logo.svg
+var logo []byte
 
 // Links that UiPath's programs register for themselves. Sign-in returns through the last one.
 var schemes = []string{"uipath-studio", "uipath-assistant", "com.uipath.robot.oidc"}
@@ -36,6 +40,7 @@ Type=Application
 Name=UiPath Studio (Schrodinger)
 Comment=Run UiPath Studio on Linux through Wine
 Exec=` + quoted + ` run %u
+Icon=schrodinger
 Terminal=false
 Categories=Development;
 StartupWMClass=uipath.studio.exe
@@ -51,7 +56,12 @@ func installDesktopEntry(p paths) error {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(p.apps, 0o755); err != nil {
+	for _, dir := range []string{p.apps, filepath.Dir(p.icon())} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(p.icon(), logo, 0o644); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(p.apps, desktopFile), []byte(desktopEntry(exe)), 0o644); err != nil {
@@ -87,7 +97,7 @@ func target(args []string) (exe, link string, err error) {
 func linkHandler(ctx context.Context, p paths, link string) ([]string, error) {
 	scheme, _, _ := strings.Cut(link, ":")
 	for _, root := range []string{"HKCU", "HKLM"} {
-		cmd := exec.CommandContext(ctx, wineBin(), "reg", "query", root+`\Software\Classes\`+scheme+`\shell\open\command`, "/ve")
+		cmd := exec.CommandContext(ctx, wineBin(p), "reg", "query", root+`\Software\Classes\`+scheme+`\shell\open\command`, "/ve")
 		cmd.Dir = p.driveC()
 		cmd.Env = wineEnv(os.Environ(), p, "")
 		out, err := cmd.Output()

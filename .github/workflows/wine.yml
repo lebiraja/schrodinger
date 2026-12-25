@@ -1,0 +1,49 @@
+# Builds Schrodinger's own Wine. A tag such as wine-11.23-1 also publishes it as a release, and
+# wine.go then needs the new checksum.
+name: wine
+on:
+  push:
+    tags: ["wine-*"]
+  pull_request:
+    paths: ["wine/**", ".github/workflows/wine.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches wine.go
+        if: github.ref_type == 'tag'
+        run: grep -qx "const wineRelease = \"${GITHUB_REF_NAME#wine-}\"" wine.go
+      - run: wine/build.sh
+      - run: wine/test.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wine
+          path: wine/out/schrodinger-wine-*-x86_64.tar.xz*
+          compression-level: 0
+      - uses: actions/attest-build-provenance@v4
+        if: github.ref_type == 'tag'
+        with:
+          subject-path: wine/out/schrodinger-wine-*-x86_64.tar.xz
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#wine-}
+          cat > notes.md <<EOF
+          Wine ${version%-*} with [these patches](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_REF_NAME/wine/patches).
+          Schrodinger downloads it for you, there's nothing to install by hand.
+
+          Licence: LGPL-2.1-or-later. The source is attached, and \`wine/build.sh\` builds it.
+          EOF
+          gh release create "$GITHUB_REF_NAME" --latest=false --title "Wine $version" --notes-file notes.md \
+            wine/out/schrodinger-wine-*-x86_64.tar.xz* "wine/out/wine-${version%-*}.tar.xz"

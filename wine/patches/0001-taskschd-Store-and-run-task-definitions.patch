@@ -1,5 +1,5 @@
 From: lebi raja <130662829+lebiraja@users.noreply.github.com>
-Subject: [PATCH 1/2] taskschd: Store and run task definitions.
+Subject: [PATCH 1/5] taskschd: Store and run task definitions.
 
 Implement IPrincipal, IIdleSettings and IRunningTask, keep the items of action and
 trigger collections, save and load exec actions, and implement IRegisteredTask::Run.

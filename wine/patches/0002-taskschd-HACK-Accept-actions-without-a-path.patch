@@ -1,5 +1,5 @@
 From: lebi raja <130662829+lebiraja@users.noreply.github.com>
-Subject: [PATCH 2/2] taskschd: HACK: Accept running a task whose action has no path.
+Subject: [PATCH 2/5] taskschd: HACK: Accept running a task whose action has no path.
 
 UiPath's installer creates its update task with the .NET TaskScheduler library, which
 loses the program path under Wine Mono. Schrodinger starts the update agent itself.

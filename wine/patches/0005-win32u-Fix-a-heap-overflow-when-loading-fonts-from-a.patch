@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lebi raja <130662829+lebiraja@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:55:32 +0530
+Subject: [PATCH 5/5] win32u: Fix a heap overflow when loading fonts from a
+ custom path.
+
+load_directory_fonts() appends each file name to the path it is given, but the
+buffer from get_nt_path() only has room for the folder. Setting
+HKCU\Software\Wine\Fonts\Path corrupted the heap of every process.
+---
+ dlls/win32u/font.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 97936e9..04edd58 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -6533,7 +6533,7 @@ static void load_file_system_fonts(void)
+ {
+     char value_buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[1024 * sizeof(WCHAR)])];
+     KEY_VALUE_PARTIAL_INFORMATION *info = (void *)value_buffer;
+-    WCHAR *ptr, *next, *dir, path[MAX_PATH];
++    WCHAR *ptr, *next, *dir, path[2 * MAX_PATH]; /* load_directory_fonts appends file names */
+ 
+     /* Windows directory */
+     get_fonts_win_dir_path( NULL, path );
+@@ -6553,7 +6553,11 @@ static void load_file_system_fonts(void)
+             if ((next = wcschr( ptr, ';' ))) *next++ = 0;
+             if (next && next - ptr < 2) continue;
+             dir = get_nt_path( ptr );
+-            load_directory_fonts( dir, ADDFONT_EXTERNAL_FONT );
++            if (wcslen( dir ) < MAX_PATH)
++            {
++                wcscpy( path, dir );
++                load_directory_fonts( path, ADDFONT_EXTERNAL_FONT );
++            }
+             free( dir );
+         }
+     }

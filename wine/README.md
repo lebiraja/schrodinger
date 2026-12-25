@@ -1,37 +1,44 @@
-# Patched Wine files
+# Schrodinger's Wine
 
-UiPath's installer creates a scheduled task. Wine 11.23 doesn't implement enough of the Task
-Scheduler for that, so the installer fails and undoes itself. This folder holds the fix.
+UiPath Studio needs fixes in parts of Wine that can't be replaced inside a Wine prefix, so
+Schrodinger brings its own build: official Wine 11.23 plus the patches in this folder. UiPath's own
+files are never changed.
 
-| Path | What it is |
-| --- | --- |
-| `patches/0001` | Lets `taskschd.dll` store and run tasks. Meant to be generally useful. |
-| `patches/0002` | A workaround: running a task whose program path is missing counts as success. |
-| `dist/` | `taskschd.dll` built from Wine 11.23 with both patches, 32-bit and 64-bit |
-| `rebuild.sh` | Downloads the Wine source, applies the patches and rebuilds `dist/` |
-| `test.sh` | Tests both DLLs in a throwaway Wine prefix. The tests are in `test/`. |
+| Patch | What was wrong | What it does |
+| --- | --- | --- |
+| [0001](patches/0001-taskschd-Store-and-run-task-definitions.patch) | UiPath's installer creates a scheduled task. Wine couldn't store it, so the installer undid everything. | Stores and runs tasks. Triggers such as "at logon" are accepted, but not saved. |
+| [0002](patches/0002-taskschd-HACK-Accept-actions-without-a-path.patch) | The installer sets the program path in a way that Wine Mono loses. | Workaround: running a task without a program path counts as success. Schrodinger starts that program, UiPath's update agent, itself. |
+| [0003](patches/0003-winex11-Keep-layered-child-windows-inside-their-pare.patch) | Studio's designer panels were missing, in the wrong place, or black. | Puts layered child windows inside their parent's X window, and shows the parent where they're transparent. |
+| [0004](patches/0004-win32u-HACK-Let-the-mouse-through-transparent-pixels.patch) | Invisible overlay windows took all mouse clicks. | Lets the mouse through fully transparent pixels, as Windows does. |
+| [0005](patches/0005-win32u-Fix-a-heap-overflow-when-loading-fonts-from-a.patch) | Wine wrote past the end of a buffer when a custom font folder was set, which Studio's fonts need. | Uses a buffer that's large enough. |
 
-Why patch 2 is needed: the installer uses a .NET library that sets the program path in a way Wine
-Mono doesn't support, so the path gets lost. Schrodinger starts that program (UiPath's update agent)
-itself when you open Studio.
+They were made with AI help and haven't been sent to the Wine project.
 
-Still missing in Wine: tasks with triggers, such as "at logon", are accepted, but the trigger isn't
-saved and never fires.
+## Build and test
 
-## Rebuild and test
-
-You need Wine 11 with its development tools (`winegcc`, `widl`), `clang`, `lld`, `git` and `patch`.
+You need Docker, about 8 GB of disk space, and up to an hour for the first build.
 
 ```sh
-wine/rebuild.sh
-wine/test.sh
+wine/build.sh   # writes wine/out/schrodinger-wine-<release>-x86_64.tar.xz
+wine/test.sh    # tests the patches in a throwaway prefix
 ```
 
-A rebuild with the same tools gives the same DLLs, apart from the build time stored in them.
+`window_test.c` fails on Wine without patches 0003 and 0004.
 
-To use your own build, replace the files in `dist/` and run `go build`.
+To try a build with Studio:
+
+```sh
+SCHRODINGER_WINE=$PWD/wine/out/schrodinger-wine-11.23-1/bin/wine schrodinger run
+```
+
+## Publish a new build
+
+1. Raise `wineRelease` in [wine.go](../wine.go), for example to `11.23-2`.
+2. Push a tag with the same number: `wine-11.23-2`. GitHub Actions builds, tests and publishes it.
+3. Put the new checksum in `wine.go`, then release Schrodinger itself.
 
 ## Licence
 
-These files come from [Wine](https://www.winehq.org) and are licensed under the LGPL, version 2.1 or
-later. See [COPYING.LIB](COPYING.LIB). The rest of the repository is Apache-2.0.
+These files are derived from or made for [Wine](https://www.winehq.org) and are licensed under the
+LGPL, version 2.1 or later. See [COPYING.LIB](COPYING.LIB). Every published build has the Wine source
+attached. The rest of the repository is Apache-2.0.

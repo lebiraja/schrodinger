@@ -1,0 +1,46 @@
+# A tag such as v0.1.0 publishes the program that install.sh downloads.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Check that the Wine build is published
+        run: |
+          release=$(sed -n 's/^const wineRelease = "\(.*\)"$/\1/p' wine.go)
+          want=$(sed -n 's/^\tsha256: "\(.*\)",$/\1/p' wine.go)
+          got=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/wine-$release/schrodinger-wine-$release-x86_64.tar.xz.sha256" | cut -d' ' -f1)
+          echo "wine.go: $want, release: $got"
+          [ "$want" = "$got" ]
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir dist
+          go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_REF_NAME#v}" -o dist/schrodinger-linux-x86_64 .
+          cd dist && sha256sum schrodinger-linux-x86_64 | tee SHA256SUMS
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/schrodinger-linux-x86_64
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v v="## $version" 'index($0, v) == 1 {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has no section for $version"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" --title "Schrodinger $version" --notes-file notes.md dist/*
