@@ -1,0 +1,16 @@
+# Schrodinger
+
+> Schrodinger is a free, open source (Apache-2.0) tool that installs and runs UiPath Studio Community on Linux through a patched Wine build. It is unofficial: UiPath does not support Studio on Linux.
+
+Install: `curl -fsSL https://raw.githubusercontent.com/lebiraja/schrodinger/main/install.sh | sh`
+
+Needs x86_64, glibc 2.36+ and 10 GB of disk space. Works: install, browser sign-in, designer, debugging and running "Windows" projects. Doesn't work: UiPath Assistant, "Windows - Legacy" projects, automating Linux apps.
+
+## Docs
+
+- [Overview](https://lebiraja.github.io/schrodinger/)
+- [Installation](https://lebiraja.github.io/schrodinger/install.html)
+- [Using Studio](https://lebiraja.github.io/schrodinger/using.html)
+- [Troubleshooting](https://lebiraja.github.io/schrodinger/troubleshooting.html)
+- [What is tested](https://lebiraja.github.io/schrodinger/tested.html)
+- [Source code](https://github.com/lebiraja/schrodinger)

@@ -31,8 +31,8 @@ needs. UiPath's files are never changed, and none of them are in this repository
 curl -fsSL https://raw.githubusercontent.com/lebiraja/schrodinger/main/install.sh | sh
 ```
 
-You need a 64-bit x86 machine, glibc 2.36 or newer (Ubuntu 24.04, Debian 12, a current Fedora,
-Arch or openSUSE Tumbleweed) and 10 GB of free disk space. You don't need Wine or root. If a system
+You need a 64-bit x86 machine, glibc 2.36 or newer (Ubuntu 24.04, Debian 12, a current Fedora
+or Arch) and 10 GB of free disk space. You don't need Wine or root. If a system
 package is missing, the installer shows the command that adds it.
 
 Then start **UiPath Studio (Schrodinger)** from your app menu, or run `schrodinger run`, click

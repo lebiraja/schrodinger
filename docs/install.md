@@ -48,10 +48,11 @@ sudo pacman -S --needed xz xdg-utils xorg-server-xvfb ttf-liberation libx11 libx
 **openSUSE Tumbleweed**
 
 ```sh
-sudo zypper install xz xdg-utils xvfb-run liberation-fonts libX11-6 libXext6 libXrender1 libXcursor1 libXrandr2 libXi6 libXfixes3 libXcomposite1 libfreetype6 libfontconfig1 libgnutls30 Mesa-libGL1 Mesa-libEGL1
+sudo zypper install xz xdg-utils liberation-fonts libX11-6 libXext6 libXrender1 libXcursor1 libXrandr2 libXi6 libXfixes3 libXcomposite1 libfreetype6 libfontconfig1 libgnutls30 Mesa-libGL1 Mesa-libEGL1
 ```
 
-Xvfb is optional. It keeps UiPath's setup windows out of sight during the install.
+Xvfb is optional. It keeps UiPath's setup windows out of sight during the install. On openSUSE, setup
+hangs with it, so remove `xvfb-run` there before you install.
 
 ## Other ways to install
 

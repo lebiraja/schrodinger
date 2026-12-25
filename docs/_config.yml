@@ -1,0 +1,8 @@
+title: Schrodinger
+description: Install and run UiPath Studio on Linux with one command. Free, open source, tested with real workflows.
+url: https://lebiraja.github.io
+baseurl: /schrodinger
+theme: jekyll-theme-primer
+plugins: [jekyll-seo-tag, jekyll-sitemap, jekyll-relative-links, jekyll-optional-front-matter, jekyll-titles-from-headings]
+relative_links:
+  enabled: true
