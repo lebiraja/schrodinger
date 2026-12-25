@@ -1,0 +1,7 @@
+/schrodinger
+/dist/
+# Never commit UiPath files, installers, prefixes or logs.
+*.msi
+*.nupkg
+*.log
+prefix/

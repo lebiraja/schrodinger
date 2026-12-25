@@ -1,0 +1,1426 @@
+From: lebi raja <130662829+lebiraja@users.noreply.github.com>
+Subject: [PATCH 1/2] taskschd: Store and run task definitions.
+
+Implement IPrincipal, IIdleSettings and IRunningTask, keep the items of action and
+trigger collections, save and load exec actions, and implement IRegisteredTask::Run.
+Triggers are still not saved. Written against Wine 11.23.
+---
+--- a/dlls/taskschd/task.c
++++ b/dlls/taskschd/task.c
+@@ -1185,10 +1185,100 @@
+     return S_OK;
+ }
+ 
++static HRESULT get_string_property(const WCHAR *str, BSTR *ret)
++{
++    if (!ret) return E_POINTER;
++
++    if (!str) *ret = NULL;
++    else if (!(*ret = SysAllocString(str))) return E_OUTOFMEMORY;
++
++    return S_OK;
++}
++
++static HRESULT put_string_property(WCHAR **dst, const WCHAR *src)
++{
++    WCHAR *str = NULL;
++
++    if (src && !(str = wcsdup(src))) return E_OUTOFMEMORY;
++    free(*dst);
++    *dst = str;
++
++    return S_OK;
++}
++
++/* Array of interface pointers behind the action and trigger collections. Indices start at 1. */
++struct object_array
++{
++    IUnknown **items;
++    LONG count, capacity;
++};
++
++static HRESULT object_array_add(struct object_array *array, IUnknown *item)
++{
++    if (array->count == array->capacity)
++    {
++        LONG capacity = max(4, array->capacity * 2);
++        IUnknown **items;
++
++        if (!(items = realloc(array->items, capacity * sizeof(*items)))) return E_OUTOFMEMORY;
++        array->items = items;
++        array->capacity = capacity;
++    }
++
++    IUnknown_AddRef(item);
++    array->items[array->count++] = item;
++    return S_OK;
++}
++
++static HRESULT object_array_get(const struct object_array *array, LONG index, void **item)
++{
++    if (!item) return E_POINTER;
++    *item = NULL;
++    if (index < 1 || index > array->count) return E_INVALIDARG;
++
++    IUnknown_AddRef(array->items[index - 1]);
++    *item = array->items[index - 1];
++    return S_OK;
++}
++
++static HRESULT object_array_remove(struct object_array *array, VARIANT *index)
++{
++    IUnknown *item;
++    VARIANT var;
++    LONG i;
++
++    if (V_VT(index) == VT_BSTR)
++    {
++        FIXME("removing by id %s is not supported\n", debugstr_variant(index));
++        return E_NOTIMPL;
++    }
++
++    VariantInit(&var);
++    if (FAILED(VariantChangeType(&var, index, 0, VT_I4))) return E_INVALIDARG;
++    i = V_I4(&var);
++    if (i < 1 || i > array->count) return E_INVALIDARG;
++
++    item = array->items[i - 1];
++    memmove(&array->items[i - 1], &array->items[i], (array->count - i) * sizeof(*array->items));
++    array->count--;
++    IUnknown_Release(item);
++    return S_OK;
++}
++
++static void object_array_clear(struct object_array *array)
++{
++    LONG i;
++
++    for (i = 0; i < array->count; i++) IUnknown_Release(array->items[i]);
++    free(array->items);
++    memset(array, 0, sizeof(*array));
++}
++
+ typedef struct
+ {
+     ITriggerCollection ITriggerCollection_iface;
+     LONG ref;
++    struct object_array triggers;
+ } trigger_collection;
+ 
+ static inline trigger_collection *impl_from_ITriggerCollection(ITriggerCollection *iface)
+@@ -1234,7 +1324,10 @@
+     TRACE("(%p) ref=%ld\n", This, ref);
+ 
+     if(!ref)
++    {
++        object_array_clear(&This->triggers);
+         free(This);
++    }
+ 
+     return ref;
+ }
+@@ -1273,15 +1366,22 @@
+ static HRESULT WINAPI TriggerCollection_get_Count(ITriggerCollection *iface, LONG *count)
+ {
+     trigger_collection *This = impl_from_ITriggerCollection(iface);
+-    FIXME("(%p)->(%p)\n", This, count);
+-    return E_NOTIMPL;
++
++    TRACE("(%p)->(%p)\n", This, count);
++
++    if (!count) return E_POINTER;
++
++    *count = This->triggers.count;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI TriggerCollection_get_Item(ITriggerCollection *iface, LONG index, ITrigger **trigger)
+ {
+     trigger_collection *This = impl_from_ITriggerCollection(iface);
+-    FIXME("(%p)->(%ld %p)\n", This, index, trigger);
+-    return E_NOTIMPL;
++
++    TRACE("(%p)->(%ld %p)\n", This, index, trigger);
++
++    return object_array_get(&This->triggers, index, (void **)trigger);
+ }
+ 
+ static HRESULT WINAPI TriggerCollection_get__NewEnum(ITriggerCollection *iface, IUnknown **penum)
+@@ -1294,36 +1394,55 @@
+ static HRESULT WINAPI TriggerCollection_Create(ITriggerCollection *iface, TASK_TRIGGER_TYPE2 type, ITrigger **trigger)
+ {
+     trigger_collection *This = impl_from_ITriggerCollection(iface);
++    HRESULT hr;
+ 
+     TRACE("(%p)->(%d %p)\n", This, type, trigger);
+ 
++    if (!trigger) return E_POINTER;
++    *trigger = NULL;
++
+     switch(type) {
+     case TASK_TRIGGER_DAILY:
+-        return DailyTrigger_create(trigger);
++        hr = DailyTrigger_create(trigger);
++        break;
+     case TASK_TRIGGER_REGISTRATION:
+-        return RegistrationTrigger_create(trigger);
++        hr = RegistrationTrigger_create(trigger);
++        break;
+     case TASK_TRIGGER_LOGON:
+-        return LogonTrigger_create(trigger);
++        hr = LogonTrigger_create(trigger);
++        break;
+     default:
+         FIXME("Unimplemented type %d\n", type);
+         return E_NOTIMPL;
+     }
++    if (FAILED(hr)) return hr;
+ 
+-    return S_OK;
++    if (FAILED(hr = object_array_add(&This->triggers, (IUnknown *)*trigger)))
++    {
++        ITrigger_Release(*trigger);
++        *trigger = NULL;
++    }
++
++    return hr;
+ }
+ 
+ static HRESULT WINAPI TriggerCollection_Remove(ITriggerCollection *iface, VARIANT index)
+ {
+     trigger_collection *This = impl_from_ITriggerCollection(iface);
+-    FIXME("(%p)->(%s)\n", This, debugstr_variant(&index));
+-    return E_NOTIMPL;
++
++    TRACE("(%p)->(%s)\n", This, debugstr_variant(&index));
++
++    return object_array_remove(&This->triggers, &index);
+ }
+ 
+ static HRESULT WINAPI TriggerCollection_Clear(ITriggerCollection *iface)
+ {
+     trigger_collection *This = impl_from_ITriggerCollection(iface);
+-    FIXME("(%p)\n", This);
+-    return E_NOTIMPL;
++
++    TRACE("(%p)\n", This);
++
++    object_array_clear(&This->triggers);
++    return S_OK;
+ }
+ 
+ static const ITriggerCollectionVtbl TriggerCollection_vtbl = {
+@@ -1688,6 +1807,208 @@
+ 
+ typedef struct
+ {
++    IIdleSettings IIdleSettings_iface;
++    LONG ref;
++    WCHAR *idle_duration;
++    WCHAR *wait_timeout;
++    VARIANT_BOOL stop_on_idle_end;
++    VARIANT_BOOL restart_on_idle;
++} IdleSettings;
++
++static inline IdleSettings *impl_from_IIdleSettings(IIdleSettings *iface)
++{
++    return CONTAINING_RECORD(iface, IdleSettings, IIdleSettings_iface);
++}
++
++static ULONG WINAPI IdleSettings_AddRef(IIdleSettings *iface)
++{
++    IdleSettings *idle = impl_from_IIdleSettings(iface);
++    return InterlockedIncrement(&idle->ref);
++}
++
++static ULONG WINAPI IdleSettings_Release(IIdleSettings *iface)
++{
++    IdleSettings *idle = impl_from_IIdleSettings(iface);
++    LONG ref = InterlockedDecrement(&idle->ref);
++
++    if (!ref)
++    {
++        TRACE("destroying %p\n", iface);
++        free(idle->idle_duration);
++        free(idle->wait_timeout);
++        free(idle);
++    }
++
++    return ref;
++}
++
++static HRESULT WINAPI IdleSettings_QueryInterface(IIdleSettings *iface, REFIID riid, void **obj)
++{
++    if (!riid || !obj) return E_INVALIDARG;
++
++    TRACE("%p,%s,%p\n", iface, debugstr_guid(riid), obj);
++
++    if (IsEqualGUID(riid, &IID_IIdleSettings) ||
++        IsEqualGUID(riid, &IID_IDispatch) ||
++        IsEqualGUID(riid, &IID_IUnknown))
++    {
++        IIdleSettings_AddRef(iface);
++        *obj = iface;
++        return S_OK;
++    }
++
++    FIXME("interface %s is not implemented\n", debugstr_guid(riid));
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++static HRESULT WINAPI IdleSettings_GetTypeInfoCount(IIdleSettings *iface, UINT *count)
++{
++    FIXME("%p,%p: stub\n", iface, count);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI IdleSettings_GetTypeInfo(IIdleSettings *iface, UINT index, LCID lcid, ITypeInfo **info)
++{
++    FIXME("%p,%u,%lu,%p: stub\n", iface, index, lcid, info);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI IdleSettings_GetIDsOfNames(IIdleSettings *iface, REFIID riid, LPOLESTR *names,
++                                                 UINT count, LCID lcid, DISPID *dispid)
++{
++    FIXME("%p,%s,%p,%u,%lu,%p: stub\n", iface, debugstr_guid(riid), names, count, lcid, dispid);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI IdleSettings_Invoke(IIdleSettings *iface, DISPID dispid, REFIID riid, LCID lcid, WORD flags,
++                                          DISPPARAMS *params, VARIANT *result, EXCEPINFO *excepinfo, UINT *argerr)
++{
++    FIXME("%p,%ld,%s,%04lx,%04x,%p,%p,%p,%p: stub\n", iface, dispid, debugstr_guid(riid), lcid, flags,
++          params, result, excepinfo, argerr);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI IdleSettings_get_IdleDuration(IIdleSettings *iface, BSTR *duration)
++{
++    IdleSettings *idle = impl_from_IIdleSettings(iface);
++
++    TRACE("%p,%p\n", iface, duration);
++
++    return get_string_property(idle->idle_duration, duration);
++}
++
++static HRESULT WINAPI IdleSettings_put_IdleDuration(IIdleSettings *iface, BSTR duration)
++{
++    IdleSettings *idle = impl_from_IIdleSettings(iface);
++
++    TRACE("%p,%s\n", iface, debugstr_w(duration));
++
++    return put_string_property(&idle->idle_duration, duration);
++}
++
++static HRESULT WINAPI IdleSettings_get_WaitTimeout(IIdleSettings *iface, BSTR *timeout)
++{
++    IdleSettings *idle = impl_from_IIdleSettings(iface);
++
++    TRACE("%p,%p\n", iface, timeout);
++
++    return get_string_property(idle->wait_timeout, timeout);
++}
++
++static HRESULT WINAPI IdleSettings_put_WaitTimeout(IIdleSettings *iface, BSTR timeout)
++{
++    IdleSettings *idle = impl_from_IIdleSettings(iface);
++
++    TRACE("%p,%s\n", iface, debugstr_w(timeout));
++
++    return put_string_property(&idle->wait_timeout, timeout);
++}
++
++static HRESULT WINAPI IdleSettings_get_StopOnIdleEnd(IIdleSettings *iface, VARIANT_BOOL *stop)
++{
++    IdleSettings *idle = impl_from_IIdleSettings(iface);
++
++    TRACE("%p,%p\n", iface, stop);
++
++    if (!stop) return E_POINTER;
++
++    *stop = idle->stop_on_idle_end;
++    return S_OK;
++}
++
++static HRESULT WINAPI IdleSettings_put_StopOnIdleEnd(IIdleSettings *iface, VARIANT_BOOL stop)
++{
++    IdleSettings *idle = impl_from_IIdleSettings(iface);
++
++    TRACE("%p,%d\n", iface, stop);
++
++    idle->stop_on_idle_end = stop ? VARIANT_TRUE : VARIANT_FALSE;
++    return S_OK;
++}
++
++static HRESULT WINAPI IdleSettings_get_RestartOnIdle(IIdleSettings *iface, VARIANT_BOOL *restart)
++{
++    IdleSettings *idle = impl_from_IIdleSettings(iface);
++
++    TRACE("%p,%p\n", iface, restart);
++
++    if (!restart) return E_POINTER;
++
++    *restart = idle->restart_on_idle;
++    return S_OK;
++}
++
++static HRESULT WINAPI IdleSettings_put_RestartOnIdle(IIdleSettings *iface, VARIANT_BOOL restart)
++{
++    IdleSettings *idle = impl_from_IIdleSettings(iface);
++
++    TRACE("%p,%d\n", iface, restart);
++
++    idle->restart_on_idle = restart ? VARIANT_TRUE : VARIANT_FALSE;
++    return S_OK;
++}
++
++static const IIdleSettingsVtbl IdleSettings_vtbl =
++{
++    IdleSettings_QueryInterface,
++    IdleSettings_AddRef,
++    IdleSettings_Release,
++    IdleSettings_GetTypeInfoCount,
++    IdleSettings_GetTypeInfo,
++    IdleSettings_GetIDsOfNames,
++    IdleSettings_Invoke,
++    IdleSettings_get_IdleDuration,
++    IdleSettings_put_IdleDuration,
++    IdleSettings_get_WaitTimeout,
++    IdleSettings_put_WaitTimeout,
++    IdleSettings_get_StopOnIdleEnd,
++    IdleSettings_put_StopOnIdleEnd,
++    IdleSettings_get_RestartOnIdle,
++    IdleSettings_put_RestartOnIdle
++};
++
++static HRESULT IdleSettings_create(IIdleSettings **obj)
++{
++    IdleSettings *idle;
++
++    if (!(idle = calloc(1, sizeof(*idle)))) return E_OUTOFMEMORY;
++
++    idle->IIdleSettings_iface.lpVtbl = &IdleSettings_vtbl;
++    idle->ref = 1;
++    idle->idle_duration = wcsdup(L"PT10M");
++    idle->wait_timeout = wcsdup(L"PT1H");
++    idle->stop_on_idle_end = VARIANT_TRUE;
++
++    *obj = &idle->IIdleSettings_iface;
++
++    TRACE("created %p\n", *obj);
++
++    return S_OK;
++}
++
++typedef struct
++{
+     ITaskSettings ITaskSettings_iface;
+     LONG ref;
+     WCHAR *restart_interval;
+@@ -1707,6 +2028,7 @@
+     BOOL hidden;
+     BOOL run_only_if_idle;
+     BOOL wake_to_run;
++    IIdleSettings *idle_settings;
+ } TaskSettings;
+ 
+ static inline TaskSettings *impl_from_ITaskSettings(ITaskSettings *iface)
+@@ -1731,6 +2053,7 @@
+         free(taskset->restart_interval);
+         free(taskset->execution_time_limit);
+         free(taskset->delete_expired_task_after);
++        if (taskset->idle_settings) IIdleSettings_Release(taskset->idle_settings);
+         free(taskset);
+     }
+ 
+@@ -2182,14 +2505,32 @@
+ 
+ static HRESULT WINAPI TaskSettings_get_IdleSettings(ITaskSettings *iface, IIdleSettings **settings)
+ {
+-    FIXME("%p,%p: stub\n", iface, settings);
+-    return E_NOTIMPL;
++    TaskSettings *taskset = impl_from_ITaskSettings(iface);
++    HRESULT hr;
++
++    TRACE("%p,%p\n", iface, settings);
++
++    if (!settings) return E_POINTER;
++
++    if (!taskset->idle_settings && FAILED(hr = IdleSettings_create(&taskset->idle_settings))) return hr;
++
++    *settings = taskset->idle_settings;
++    IIdleSettings_AddRef(*settings);
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI TaskSettings_put_IdleSettings(ITaskSettings *iface, IIdleSettings *settings)
+ {
+-    FIXME("%p,%p: stub\n", iface, settings);
+-    return E_NOTIMPL;
++    TaskSettings *taskset = impl_from_ITaskSettings(iface);
++
++    TRACE("%p,%p\n", iface, settings);
++
++    if (!settings) return E_POINTER;
++
++    IIdleSettings_AddRef(settings);
++    if (taskset->idle_settings) IIdleSettings_Release(taskset->idle_settings);
++    taskset->idle_settings = settings;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI TaskSettings_get_RunOnlyIfIdle(ITaskSettings *iface, VARIANT_BOOL *run)
+@@ -2330,6 +2671,7 @@
+     taskset->hidden = FALSE;
+     taskset->run_only_if_idle = FALSE;
+     taskset->wake_to_run = FALSE;
++    taskset->idle_settings = NULL;
+ 
+     *obj = &taskset->ITaskSettings_iface;
+ 
+@@ -2342,6 +2684,12 @@
+ {
+     IPrincipal IPrincipal_iface;
+     LONG ref;
++    WCHAR *id;
++    WCHAR *display_name;
++    WCHAR *user_id;
++    WCHAR *group_id;
++    TASK_LOGON_TYPE logon_type;
++    TASK_RUNLEVEL_TYPE run_level;
+ } Principal;
+ 
+ static inline Principal *impl_from_IPrincipal(IPrincipal *iface)
+@@ -2363,6 +2711,10 @@
+     if (!ref)
+     {
+         TRACE("destroying %p\n", iface);
++        free(principal->id);
++        free(principal->display_name);
++        free(principal->user_id);
++        free(principal->group_id);
+         free(principal);
+     }
+ 
+@@ -2418,73 +2770,121 @@
+ 
+ static HRESULT WINAPI Principal_get_Id(IPrincipal *iface, BSTR *id)
+ {
+-    FIXME("%p,%p: stub\n", iface, id);
+-    return E_NOTIMPL;
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%p\n", iface, id);
++
++    return get_string_property(principal->id, id);
+ }
+ 
+ static HRESULT WINAPI Principal_put_Id(IPrincipal *iface, BSTR id)
+ {
+-    FIXME("%p,%s: stub\n", iface, debugstr_w(id));
+-    return S_OK;
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%s\n", iface, debugstr_w(id));
++
++    return put_string_property(&principal->id, id);
+ }
+ 
+ static HRESULT WINAPI Principal_get_DisplayName(IPrincipal *iface, BSTR *name)
+ {
+-    FIXME("%p,%p: stub\n", iface, name);
+-    return E_NOTIMPL;
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%p\n", iface, name);
++
++    return get_string_property(principal->display_name, name);
+ }
+ 
+ static HRESULT WINAPI Principal_put_DisplayName(IPrincipal *iface, BSTR name)
+ {
+-    FIXME("%p,%s: stub\n", iface, debugstr_w(name));
+-    return E_NOTIMPL;
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%s\n", iface, debugstr_w(name));
++
++    return put_string_property(&principal->display_name, name);
+ }
+ 
+ static HRESULT WINAPI Principal_get_UserId(IPrincipal *iface, BSTR *user_id)
+ {
+-    FIXME("%p,%p: stub\n", iface, user_id);
+-    return E_NOTIMPL;
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%p\n", iface, user_id);
++
++    return get_string_property(principal->user_id, user_id);
+ }
+ 
+ static HRESULT WINAPI Principal_put_UserId(IPrincipal *iface, BSTR user_id)
+ {
+-    FIXME("%p,%s: stub\n", iface, debugstr_w(user_id));
+-    return S_OK;
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%s\n", iface, debugstr_w(user_id));
++
++    return put_string_property(&principal->user_id, user_id);
+ }
+ 
+ static HRESULT WINAPI Principal_get_LogonType(IPrincipal *iface, TASK_LOGON_TYPE *logon_type)
+ {
+-    FIXME("%p,%p: stub\n", iface, logon_type);
+-    return E_NOTIMPL;
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%p\n", iface, logon_type);
++
++    if (!logon_type) return E_POINTER;
++
++    *logon_type = principal->logon_type;
++
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI Principal_put_LogonType(IPrincipal *iface, TASK_LOGON_TYPE logon_type)
+ {
+-    FIXME("%p,%u: stub\n", iface, logon_type);
+-    return E_NOTIMPL;
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%u\n", iface, logon_type);
++
++    principal->logon_type = logon_type;
++
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI Principal_get_GroupId(IPrincipal *iface, BSTR *group_id)
+ {
+-    FIXME("%p,%p: stub\n", iface, group_id);
+-    return E_NOTIMPL;
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%p\n", iface, group_id);
++
++    return get_string_property(principal->group_id, group_id);
+ }
+ 
+ static HRESULT WINAPI Principal_put_GroupId(IPrincipal *iface, BSTR group_id)
+ {
+-    FIXME("%p,%s: stub\n", iface, debugstr_w(group_id));
+-    return E_NOTIMPL;
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%s\n", iface, debugstr_w(group_id));
++
++    return put_string_property(&principal->group_id, group_id);
+ }
+ 
+ static HRESULT WINAPI Principal_get_RunLevel(IPrincipal *iface, TASK_RUNLEVEL_TYPE *run_level)
+ {
+-    FIXME("%p,%p: stub\n", iface, run_level);
+-    return E_NOTIMPL;
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%p\n", iface, run_level);
++
++    if (!run_level) return E_POINTER;
++
++    *run_level = principal->run_level;
++
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI Principal_put_RunLevel(IPrincipal *iface, TASK_RUNLEVEL_TYPE run_level)
+ {
+-    FIXME("%p,%u: stub\n", iface, run_level);
++    Principal *principal = impl_from_IPrincipal(iface);
++
++    TRACE("%p,%u\n", iface, run_level);
++
++    principal->run_level = run_level;
++
+     return S_OK;
+ }
+ 
+@@ -2515,7 +2915,7 @@
+ {
+     Principal *principal;
+ 
+-    principal = malloc(sizeof(*principal));
++    principal = calloc(1, sizeof(*principal));
+     if (!principal) return E_OUTOFMEMORY;
+ 
+     principal->IPrincipal_iface.lpVtbl = &Principal_vtbl;
+@@ -2783,6 +3183,8 @@
+ {
+     IActionCollection IActionCollection_iface;
+     LONG ref;
++    struct object_array actions;
++    WCHAR *context;
+ } Actions;
+ 
+ static inline Actions *impl_from_IActionCollection(IActionCollection *iface)
+@@ -2804,6 +3206,8 @@
+     if (!ref)
+     {
+         TRACE("destroying %p\n", iface);
++        object_array_clear(&actions->actions);
++        free(actions->context);
+         free(actions);
+     }
+ 
+@@ -2859,14 +3263,23 @@
+ 
+ static HRESULT WINAPI Actions_get_Count(IActionCollection *iface, LONG *count)
+ {
+-    FIXME("%p,%p: stub\n", iface, count);
+-    return E_NOTIMPL;
++    Actions *actions = impl_from_IActionCollection(iface);
++
++    TRACE("%p,%p\n", iface, count);
++
++    if (!count) return E_POINTER;
++
++    *count = actions->actions.count;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI Actions_get_Item(IActionCollection *iface, LONG index, IAction **action)
+ {
+-    FIXME("%p,%ld,%p: stub\n", iface, index, action);
+-    return E_NOTIMPL;
++    Actions *actions = impl_from_IActionCollection(iface);
++
++    TRACE("%p,%ld,%p\n", iface, index, action);
++
++    return object_array_get(&actions->actions, index, (void **)action);
+ }
+ 
+ static HRESULT WINAPI Actions_get__NewEnum(IActionCollection *iface, IUnknown **penum)
+@@ -2889,41 +3302,70 @@
+ 
+ static HRESULT WINAPI Actions_Create(IActionCollection *iface, TASK_ACTION_TYPE type, IAction **action)
+ {
++    Actions *actions = impl_from_IActionCollection(iface);
++    HRESULT hr;
++
+     TRACE("%p,%u,%p\n", iface, type, action);
+ 
++    if (!action) return E_POINTER;
++    *action = NULL;
++
+     switch (type)
+     {
+     case TASK_ACTION_EXEC:
+-        return ExecAction_create((IExecAction **)action);
++        hr = ExecAction_create((IExecAction **)action);
++        break;
+ 
+     default:
+         FIXME("unimplemented type %u\n", type);
+         return E_NOTIMPL;
+     }
++    if (FAILED(hr)) return hr;
++
++    if (FAILED(hr = object_array_add(&actions->actions, (IUnknown *)*action)))
++    {
++        IAction_Release(*action);
++        *action = NULL;
++    }
++
++    return hr;
+ }
+ 
+ static HRESULT WINAPI Actions_Remove(IActionCollection *iface, VARIANT index)
+ {
+-    FIXME("%p,%s: stub\n", iface, debugstr_variant(&index));
+-    return E_NOTIMPL;
++    Actions *actions = impl_from_IActionCollection(iface);
++
++    TRACE("%p,%s\n", iface, debugstr_variant(&index));
++
++    return object_array_remove(&actions->actions, &index);
+ }
+ 
+ static HRESULT WINAPI Actions_Clear(IActionCollection *iface)
+ {
+-    FIXME("%p: stub\n", iface);
+-    return E_NOTIMPL;
++    Actions *actions = impl_from_IActionCollection(iface);
++
++    TRACE("%p\n", iface);
++
++    object_array_clear(&actions->actions);
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI Actions_get_Context(IActionCollection *iface, BSTR *ctx)
+ {
+-    FIXME("%p,%p: stub\n", iface, ctx);
+-    return E_NOTIMPL;
++    Actions *actions = impl_from_IActionCollection(iface);
++
++    TRACE("%p,%p\n", iface, ctx);
++
++    return get_string_property(actions->context, ctx);
+ }
+ 
+ static HRESULT WINAPI Actions_put_Context(IActionCollection *iface, BSTR ctx)
+ {
+-    FIXME("%p,%s: stub\n", iface, debugstr_w(ctx));
+-    return S_OK;
++    Actions *actions = impl_from_IActionCollection(iface);
++
++    TRACE("%p,%s\n", iface, debugstr_w(ctx));
++
++    return put_string_property(&actions->context, ctx);
+ }
+ 
+ static const IActionCollectionVtbl Actions_vtbl =
+@@ -2951,7 +3393,7 @@
+ {
+     Actions *actions;
+ 
+-    actions = malloc(sizeof(*actions));
++    actions = calloc(1, sizeof(*actions));
+     if (!actions) return E_OUTOFMEMORY;
+ 
+     actions->IActionCollection_iface.lpVtbl = &Actions_vtbl;
+@@ -3110,7 +3552,7 @@
+     {
+         trigger_collection *collection;
+ 
+-        collection = malloc(sizeof(*collection));
++        collection = calloc(1, sizeof(*collection));
+         if (!collection) return E_OUTOFMEMORY;
+ 
+         collection->ITriggerCollection_iface.lpVtbl = &TriggerCollection_vtbl;
+@@ -3499,7 +3941,7 @@
+     push_indent();
+ 
+     hr = IPrincipal_get_Id(principal, &bstr);
+-    if (hr == S_OK)
++    if (hr == S_OK && bstr)
+     {
+         write_indent(stream);
+         write_stringW(stream, L"<Principal id=\"");
+@@ -3513,21 +3955,21 @@
+     push_indent();
+ 
+     hr = IPrincipal_get_GroupId(principal, &bstr);
+-    if (hr == S_OK)
++    if (hr == S_OK && bstr)
+     {
+         hr = write_text_value(stream, L"GroupId", bstr);
+         SysFreeString(bstr);
+         if (hr != S_OK) return hr;
+     }
+     hr = IPrincipal_get_DisplayName(principal, &bstr);
+-    if (hr == S_OK)
++    if (hr == S_OK && bstr)
+     {
+         hr = write_text_value(stream, L"DisplayName", bstr);
+         SysFreeString(bstr);
+         if (hr != S_OK) return hr;
+     }
+     hr = IPrincipal_get_UserId(principal, &bstr);
+-    if (hr == S_OK && lstrlenW(bstr))
++    if (hr == S_OK && bstr && *bstr)
+     {
+         hr = write_text_value(stream, L"UserId", bstr);
+         SysFreeString(bstr);
+@@ -3702,9 +4144,76 @@
+     return S_OK;
+ }
+ 
++static HRESULT write_escaped_text_value(IStream *stream, const WCHAR *name, const WCHAR *value)
++{
++    WCHAR *escaped, *dst;
++    HRESULT hr;
++
++    /* the longest replacement is "&amp;" */
++    if (!(escaped = malloc((lstrlenW(value) * 5 + 1) * sizeof(WCHAR)))) return E_OUTOFMEMORY;
++
++    for (dst = escaped; *value; value++)
++    {
++        const WCHAR *entity = NULL;
++
++        if (*value == '&') entity = L"&amp;";
++        else if (*value == '<') entity = L"&lt;";
++        else if (*value == '>') entity = L"&gt;";
++
++        if (entity)
++        {
++            lstrcpyW(dst, entity);
++            dst += lstrlenW(entity);
++        }
++        else *dst++ = *value;
++    }
++    *dst = 0;
++
++    hr = write_text_value(stream, name, escaped);
++    free(escaped);
++    return hr;
++}
++
++static HRESULT write_exec_action(IStream *stream, IExecAction *action)
++{
++    static const struct
++    {
++        const WCHAR *name;
++        HRESULT (WINAPI *get)(IExecAction *action, BSTR *value);
++    } props[] =
++    {
++        { L"Command", ExecAction_get_Path },
++        { L"Arguments", ExecAction_get_Arguments },
++        { L"WorkingDirectory", ExecAction_get_WorkingDirectory },
++    };
++    HRESULT hr;
++    BSTR bstr;
++    int i;
++
++    hr = write_element(stream, L"Exec");
++    if (hr != S_OK) return hr;
++
++    push_indent();
++    for (i = 0; i < ARRAY_SIZE(props); i++)
++    {
++        hr = props[i].get(action, &bstr);
++        if (hr != S_OK || !bstr) continue;
++        hr = write_escaped_text_value(stream, props[i].name, bstr);
++        SysFreeString(bstr);
++        if (hr != S_OK) return hr;
++    }
++    pop_indent();
++
++    return write_element_end(stream, L"Exec");
++}
++
+ static HRESULT write_actions(IStream *stream, IActionCollection *actions)
+ {
+-    if (!actions)
++    LONG i, count = 0;
++    HRESULT hr;
++
++    if (actions) IActionCollection_get_Count(actions, &count);
++    if (!count)
+     {
+         write_element(stream, L"Actions");
+         push_indent();
+@@ -3713,8 +4222,23 @@
+         return write_element_end(stream, L"Actions");
+     }
+ 
+-    FIXME("stub\n");
+-    return S_OK;
++    hr = write_element(stream, L"Actions");
++    if (hr != S_OK) return hr;
++
++    push_indent();
++    for (i = 1; i <= count; i++)
++    {
++        IAction *action;
++
++        hr = IActionCollection_get_Item(actions, i, &action);
++        if (hr != S_OK) return hr;
++        hr = write_exec_action(stream, (IExecAction *)action); /* the only type that can be created */
++        IAction_Release(action);
++        if (hr != S_OK) return hr;
++    }
++    pop_indent();
++
++    return write_element_end(stream, L"Actions");
+ }
+ 
+ static HRESULT WINAPI TaskDefinition_get_XmlText(ITaskDefinition *iface, BSTR *xml)
+@@ -4030,10 +4554,130 @@
+     return E_FAIL;
+ }
+ 
++static HRESULT read_exec_action(IXmlReader *reader, IExecAction *action)
++{
++    HRESULT hr;
++    XmlNodeType type;
++    const WCHAR *name;
++    WCHAR *value;
++
++    if (IXmlReader_IsEmptyElement(reader))
++    {
++        TRACE("Exec is empty\n");
++        return S_OK;
++    }
++
++    while (IXmlReader_Read(reader, &type) == S_OK)
++    {
++        switch (type)
++        {
++        case XmlNodeType_EndElement:
++            hr = IXmlReader_GetLocalName(reader, &name, NULL);
++            if (hr != S_OK) return hr;
++
++            if (!lstrcmpW(name, L"Exec"))
++                return S_OK;
++
++            break;
++
++        case XmlNodeType_Element:
++        {
++            HRESULT (WINAPI *put)(IExecAction *iface, BSTR value) = NULL;
++
++            hr = IXmlReader_GetLocalName(reader, &name, NULL);
++            if (hr != S_OK) return hr;
++
++            TRACE("Element: %s\n", debugstr_w(name));
++
++            if (!lstrcmpW(name, L"Command")) put = ExecAction_put_Path;
++            else if (!lstrcmpW(name, L"Arguments")) put = ExecAction_put_Arguments;
++            else if (!lstrcmpW(name, L"WorkingDirectory")) put = ExecAction_put_WorkingDirectory;
++            else FIXME("unhandled Exec element %s\n", debugstr_w(name));
++
++            if (put && !IXmlReader_IsEmptyElement(reader) && read_text_value(reader, &value) == S_OK)
++            {
++                hr = put(action, value);
++                if (hr != S_OK) return hr;
++            }
++            break;
++        }
++
++        case XmlNodeType_Whitespace:
++        case XmlNodeType_Comment:
++            break;
++
++        default:
++            FIXME("unhandled Exec node type %d\n", type);
++            break;
++        }
++    }
++
++    WARN("Exec was not terminated\n");
++    return E_FAIL;
++}
++
+ static HRESULT read_actions(IXmlReader *reader, ITaskDefinition *taskdef)
+ {
+-    FIXME("stub\n");
+-    return S_OK;
++    HRESULT hr;
++    XmlNodeType type;
++    const WCHAR *name;
++
++    if (IXmlReader_IsEmptyElement(reader))
++    {
++        TRACE("Actions is empty\n");
++        return S_OK;
++    }
++
++    while (IXmlReader_Read(reader, &type) == S_OK)
++    {
++        switch (type)
++        {
++        case XmlNodeType_EndElement:
++            hr = IXmlReader_GetLocalName(reader, &name, NULL);
++            if (hr != S_OK) return hr;
++
++            if (!lstrcmpW(name, L"Actions"))
++                return S_OK;
++
++            break;
++
++        case XmlNodeType_Element:
++            hr = IXmlReader_GetLocalName(reader, &name, NULL);
++            if (hr != S_OK) return hr;
++
++            TRACE("Element: %s\n", debugstr_w(name));
++
++            if (!lstrcmpW(name, L"Exec"))
++            {
++                IActionCollection *actions;
++                IAction *action;
++
++                hr = ITaskDefinition_get_Actions(taskdef, &actions);
++                if (hr != S_OK) return hr;
++                hr = IActionCollection_Create(actions, TASK_ACTION_EXEC, &action);
++                IActionCollection_Release(actions);
++                if (hr != S_OK) return hr;
++                hr = read_exec_action(reader, (IExecAction *)action);
++                IAction_Release(action);
++                if (hr != S_OK) return hr;
++            }
++            else
++                FIXME("unhandled Actions element %s\n", debugstr_w(name));
++
++            break;
++
++        case XmlNodeType_Whitespace:
++        case XmlNodeType_Comment:
++            break;
++
++        default:
++            FIXME("unhandled Actions node type %d\n", type);
++            break;
++        }
++    }
++
++    WARN("Actions was not terminated\n");
++    return E_FAIL;
+ }
+ 
+ static HRESULT read_idle_settings(IXmlReader *reader, ITaskSettings *taskset)
+--- a/dlls/taskschd/regtask.c
++++ b/dlls/taskschd/regtask.c
+@@ -34,6 +34,290 @@
+ 
+ typedef struct
+ {
++    IRunningTask IRunningTask_iface;
++    LONG ref;
++    BSTR name;
++    BSTR path;
++    BSTR action;
++    WCHAR guid[39];
++    HANDLE process;
++    DWORD pid;
++} RunningTask;
++
++static inline RunningTask *impl_from_IRunningTask(IRunningTask *iface)
++{
++    return CONTAINING_RECORD(iface, RunningTask, IRunningTask_iface);
++}
++
++static ULONG WINAPI running_task_AddRef(IRunningTask *iface)
++{
++    RunningTask *task = impl_from_IRunningTask(iface);
++    return InterlockedIncrement(&task->ref);
++}
++
++static ULONG WINAPI running_task_Release(IRunningTask *iface)
++{
++    RunningTask *task = impl_from_IRunningTask(iface);
++    LONG ref = InterlockedDecrement(&task->ref);
++
++    if (!ref)
++    {
++        TRACE("destroying %p\n", iface);
++        SysFreeString(task->name);
++        SysFreeString(task->path);
++        SysFreeString(task->action);
++        if (task->process) CloseHandle(task->process);
++        free(task);
++    }
++
++    return ref;
++}
++
++static HRESULT WINAPI running_task_QueryInterface(IRunningTask *iface, REFIID riid, void **obj)
++{
++    if (!riid || !obj) return E_INVALIDARG;
++
++    TRACE("%p,%s,%p\n", iface, debugstr_guid(riid), obj);
++
++    if (IsEqualGUID(riid, &IID_IRunningTask) ||
++        IsEqualGUID(riid, &IID_IDispatch) ||
++        IsEqualGUID(riid, &IID_IUnknown))
++    {
++        IRunningTask_AddRef(iface);
++        *obj = iface;
++        return S_OK;
++    }
++
++    FIXME("interface %s is not implemented\n", debugstr_guid(riid));
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++static HRESULT WINAPI running_task_GetTypeInfoCount(IRunningTask *iface, UINT *count)
++{
++    FIXME("%p,%p: stub\n", iface, count);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI running_task_GetTypeInfo(IRunningTask *iface, UINT index, LCID lcid, ITypeInfo **info)
++{
++    FIXME("%p,%u,%lu,%p: stub\n", iface, index, lcid, info);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI running_task_GetIDsOfNames(IRunningTask *iface, REFIID riid, LPOLESTR *names,
++                                                 UINT count, LCID lcid, DISPID *dispid)
++{
++    FIXME("%p,%s,%p,%u,%lu,%p: stub\n", iface, debugstr_guid(riid), names, count, lcid, dispid);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI running_task_Invoke(IRunningTask *iface, DISPID dispid, REFIID riid, LCID lcid, WORD flags,
++                                          DISPPARAMS *params, VARIANT *result, EXCEPINFO *excepinfo, UINT *argerr)
++{
++    FIXME("%p,%ld,%s,%04lx,%04x,%p,%p,%p,%p: stub\n", iface, dispid, debugstr_guid(riid), lcid, flags,
++          params, result, excepinfo, argerr);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI running_task_get_Name(IRunningTask *iface, BSTR *name)
++{
++    RunningTask *task = impl_from_IRunningTask(iface);
++
++    TRACE("%p,%p\n", iface, name);
++
++    if (!name) return E_POINTER;
++
++    return (*name = SysAllocString(task->name)) ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI running_task_get_InstanceGuid(IRunningTask *iface, BSTR *guid)
++{
++    RunningTask *task = impl_from_IRunningTask(iface);
++
++    TRACE("%p,%p\n", iface, guid);
++
++    if (!guid) return E_POINTER;
++
++    return (*guid = SysAllocString(task->guid)) ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI running_task_get_Path(IRunningTask *iface, BSTR *path)
++{
++    RunningTask *task = impl_from_IRunningTask(iface);
++
++    TRACE("%p,%p\n", iface, path);
++
++    if (!path) return E_POINTER;
++
++    return (*path = SysAllocString(task->path)) ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI running_task_get_CurrentAction(IRunningTask *iface, BSTR *name)
++{
++    RunningTask *task = impl_from_IRunningTask(iface);
++
++    TRACE("%p,%p\n", iface, name);
++
++    if (!name) return E_POINTER;
++
++    return (*name = SysAllocString(task->action)) ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI running_task_get_State(IRunningTask *iface, TASK_STATE *state)
++{
++    RunningTask *task = impl_from_IRunningTask(iface);
++
++    TRACE("%p,%p\n", iface, state);
++
++    if (!state) return E_POINTER;
++
++    *state = WaitForSingleObject(task->process, 0) == WAIT_TIMEOUT ? TASK_STATE_RUNNING : TASK_STATE_READY;
++    return S_OK;
++}
++
++static HRESULT WINAPI running_task_Stop(IRunningTask *iface)
++{
++    RunningTask *task = impl_from_IRunningTask(iface);
++
++    TRACE("%p\n", iface);
++
++    if (WaitForSingleObject(task->process, 0) != WAIT_TIMEOUT) return SCHED_E_TASK_NOT_RUNNING;
++    if (!TerminateProcess(task->process, 0)) return HRESULT_FROM_WIN32(GetLastError());
++    return S_OK;
++}
++
++static HRESULT WINAPI running_task_Refresh(IRunningTask *iface)
++{
++    RunningTask *task = impl_from_IRunningTask(iface);
++
++    TRACE("%p\n", iface);
++
++    return WaitForSingleObject(task->process, 0) == WAIT_TIMEOUT ? S_OK : SCHED_E_TASK_NOT_RUNNING;
++}
++
++static HRESULT WINAPI running_task_get_EnginePID(IRunningTask *iface, DWORD *pid)
++{
++    RunningTask *task = impl_from_IRunningTask(iface);
++
++    TRACE("%p,%p\n", iface, pid);
++
++    if (!pid) return E_POINTER;
++
++    *pid = task->pid;
++    return S_OK;
++}
++
++static const IRunningTaskVtbl RunningTask_vtbl =
++{
++    running_task_QueryInterface,
++    running_task_AddRef,
++    running_task_Release,
++    running_task_GetTypeInfoCount,
++    running_task_GetTypeInfo,
++    running_task_GetIDsOfNames,
++    running_task_Invoke,
++    running_task_get_Name,
++    running_task_get_InstanceGuid,
++    running_task_get_Path,
++    running_task_get_State,
++    running_task_get_CurrentAction,
++    running_task_Stop,
++    running_task_Refresh,
++    running_task_get_EnginePID
++};
++
++/* On success the new object owns the action string and the process handle. */
++static HRESULT running_task_create(IRegisteredTask *regtask, BSTR action, HANDLE process, DWORD pid, IRunningTask **obj)
++{
++    RunningTask *task;
++    HRESULT hr;
++    GUID guid;
++
++    if (!(task = calloc(1, sizeof(*task)))) return E_OUTOFMEMORY;
++
++    if (FAILED(hr = IRegisteredTask_get_Name(regtask, &task->name)) ||
++        FAILED(hr = IRegisteredTask_get_Path(regtask, &task->path)) ||
++        FAILED(hr = CoCreateGuid(&guid)))
++    {
++        SysFreeString(task->name);
++        SysFreeString(task->path);
++        free(task);
++        return hr;
++    }
++
++    StringFromGUID2(&guid, task->guid, ARRAY_SIZE(task->guid));
++    task->IRunningTask_iface.lpVtbl = &RunningTask_vtbl;
++    task->ref = 1;
++    task->action = action;
++    task->process = process;
++    task->pid = pid;
++    *obj = &task->IRunningTask_iface;
++
++    TRACE("created %p\n", *obj);
++
++    return S_OK;
++}
++
++static WCHAR *expand_env(const WCHAR *str)
++{
++    DWORD len = ExpandEnvironmentStringsW(str, NULL, 0);
++    WCHAR *ret = malloc(len * sizeof(WCHAR));
++
++    if (ret) ExpandEnvironmentStringsW(str, ret, len);
++    return ret;
++}
++
++static HRESULT start_exec_action(IExecAction *action, BSTR *path, PROCESS_INFORMATION *info)
++{
++    WCHAR *cmdline = NULL, *expanded = NULL, *expanded_dir = NULL;
++    STARTUPINFOW si = { sizeof(si) };
++    BSTR args = NULL, dir = NULL;
++    HRESULT hr;
++    size_t len;
++
++    *path = NULL;
++    if (FAILED(hr = IExecAction_get_Path(action, path)) ||
++        FAILED(hr = IExecAction_get_Arguments(action, &args)) ||
++        FAILED(hr = IExecAction_get_WorkingDirectory(action, &dir)))
++        goto done;
++
++    if (!*path)
++    {
++        hr = SCHED_E_INVALID_TASK;
++        goto done;
++    }
++
++    hr = E_OUTOFMEMORY;
++    len = lstrlenW(*path) + (args ? lstrlenW(args) : 0) + 4;
++    if (!(cmdline = malloc(len * sizeof(WCHAR)))) goto done;
++    swprintf(cmdline, len, (*path)[0] == '"' ? L"%s %s" : L"\"%s\" %s", *path, args ? args : L"");
++    if (!(expanded = expand_env(cmdline))) goto done;
++    if (dir && *dir && !(expanded_dir = expand_env(dir))) goto done;
++
++    TRACE("starting %s in %s\n", debugstr_w(expanded), debugstr_w(expanded_dir));
++
++    if (CreateProcessW(NULL, expanded, NULL, NULL, FALSE, CREATE_NEW_PROCESS_GROUP, NULL, expanded_dir, &si, info))
++        hr = S_OK;
++    else
++        hr = HRESULT_FROM_WIN32(GetLastError());
++
++done:
++    free(cmdline);
++    free(expanded);
++    free(expanded_dir);
++    SysFreeString(args);
++    SysFreeString(dir);
++    if (FAILED(hr))
++    {
++        SysFreeString(*path);
++        *path = NULL;
++    }
++    return hr;
++}
++
++typedef struct
++{
+     IRegisteredTask IRegisteredTask_iface;
+     LONG ref;
+     WCHAR *path;
+@@ -185,15 +469,53 @@
+ 
+ static HRESULT WINAPI regtask_Run(IRegisteredTask *iface, VARIANT params, IRunningTask **task)
+ {
+-    FIXME("%p,%s,%p: stub\n", iface, debugstr_variant(&params), task);
+-    return E_NOTIMPL;
++    RegisteredTask *regtask = impl_from_IRegisteredTask(iface);
++    IRunningTask *running = NULL;
++    IActionCollection *actions;
++    LONG i, count;
++    HRESULT hr;
++
++    TRACE("%p,%s,%p\n", iface, debugstr_variant(&params), task);
++
++    if (task) *task = NULL;
++    if (V_VT(&params) != VT_EMPTY && V_VT(&params) != VT_NULL)
++        FIXME("ignoring parameters %s\n", debugstr_variant(&params));
++
++    if (FAILED(hr = ITaskDefinition_get_Actions(regtask->taskdef, &actions))) return hr;
++    if (SUCCEEDED(hr = IActionCollection_get_Count(actions, &count)) && !count) hr = SCHED_E_INVALID_TASK;
++
++    /* FIXME: Windows runs the actions one after the other, from the scheduler service. */
++    for (i = 1; SUCCEEDED(hr) && i <= count; i++)
++    {
++        PROCESS_INFORMATION info;
++        IAction *action;
++        BSTR path;
++
++        if (FAILED(hr = IActionCollection_get_Item(actions, i, &action))) break;
++        hr = start_exec_action((IExecAction *)action, &path, &info); /* the only type that can be created */
++        IAction_Release(action);
++        if (FAILED(hr)) break;
++
++        CloseHandle(info.hThread);
++        if (running || FAILED(hr = running_task_create(iface, path, info.hProcess, info.dwProcessId, &running)))
++        {
++            SysFreeString(path);
++            CloseHandle(info.hProcess);
++        }
++    }
++    IActionCollection_Release(actions);
++
++    if (SUCCEEDED(hr) && task) *task = running;
++    else if (running) IRunningTask_Release(running);
++    return hr;
+ }
+ 
+ static HRESULT WINAPI regtask_RunEx(IRegisteredTask *iface, VARIANT params, LONG flags,
+                                     LONG session_id, BSTR user, IRunningTask **task)
+ {
+-    FIXME("%p,%s,%lx,%lx,%s,%p: stub\n", iface, debugstr_variant(&params), flags, session_id, debugstr_w(user), task);
+-    return E_NOTIMPL;
++    FIXME("%p,%s,%lx,%lx,%s,%p: semi-stub\n", iface, debugstr_variant(&params), flags, session_id, debugstr_w(user), task);
++
++    return IRegisteredTask_Run(iface, params, task);
+ }
+ 
+ static HRESULT WINAPI regtask_GetInstances(IRegisteredTask *iface, LONG flags, IRunningTaskCollection **tasks)

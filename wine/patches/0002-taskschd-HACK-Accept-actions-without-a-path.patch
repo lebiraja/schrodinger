@@ -1,0 +1,23 @@
+From: lebi raja <130662829+lebiraja@users.noreply.github.com>
+Subject: [PATCH 2/2] taskschd: HACK: Accept running a task whose action has no path.
+
+UiPath's installer creates its update task with the .NET TaskScheduler library, which
+loses the program path under Wine Mono. Schrodinger starts the update agent itself.
+---
+--- a/dlls/taskschd/regtask.c
++++ b/dlls/taskschd/regtask.c
+@@ -494,6 +494,14 @@
+         if (FAILED(hr = IActionCollection_get_Item(actions, i, &action))) break;
+         hr = start_exec_action((IExecAction *)action, &path, &info); /* the only type that can be created */
+         IAction_Release(action);
++        if (hr == SCHED_E_INVALID_TASK)
++        {
++            /* HACK: the .NET TaskScheduler library sets the path through reflection on the COM
++             * object. Wine Mono doesn't support that and the library ignores the failure. */
++            FIXME("action %ld of %s has no path, not starting it\n", i, debugstr_w(regtask->path));
++            hr = S_OK;
++            continue;
++        }
+         if (FAILED(hr)) break;
+ 
+         CloseHandle(info.hThread);
