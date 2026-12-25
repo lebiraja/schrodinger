@@ -13,16 +13,16 @@ of the surface when the X window is replaced, don't let the ancestor paint over 
 ancestor paint below it. Only top-level windows are blended by the compositor, so leave out the
 pixels that are mostly transparent.
 ---
- dlls/winex11.drv/bitblt.c      | 101 ++++++++++++++++++++++++++++++++-
+ dlls/winex11.drv/bitblt.c      | 104 ++++++++++++++++++++++++++++++++-
  dlls/winex11.drv/event.c       |   3 +-
  dlls/winex11.drv/window.c      |  82 +++++++++++++++++++++++++-
  dlls/winex11.drv/x11drv.h      |   4 ++
  dlls/winex11.drv/x11drv_main.c |   3 +
  server/window.c                |   2 +
- 6 files changed, 190 insertions(+), 5 deletions(-)
+ 6 files changed, 192 insertions(+), 6 deletions(-)
 
 diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
-index 1f91040..c08c187 100644
+index 1f91040..221af45 100644
 --- a/dlls/winex11.drv/bitblt.c
 +++ b/dlls/winex11.drv/bitblt.c
 @@ -1589,6 +1589,9 @@ struct x11drv_window_surface
@@ -35,7 +35,17 @@ index 1f91040..c08c187 100644
  };
  
  static struct x11drv_window_surface *get_x11_surface( struct window_surface *surface )
-@@ -1785,6 +1788,54 @@ static void x11drv_surface_set_clip( struct window_surface *window_surface, cons
+@@ -1776,7 +1779,8 @@ static void x11drv_surface_set_clip( struct window_surface *window_surface, cons
+ 
+     TRACE( "surface %p, rects %p, count %u\n", surface, rects, count );
+ 
+-    if (!count)
++    /* a hosted window is always painted as a whole, and its clip region isn't updated with its size */
++    if (!count || surface->hosted)
+         XSetClipMask( gdi_display, surface->gc, None );
+     else if ((xrects = xrectangles_from_rects( rects, count )))
+     {
+@@ -1785,6 +1789,54 @@ static void x11drv_surface_set_clip( struct window_surface *window_surface, cons
      }
  }
  
@@ -90,7 +100,7 @@ index 1f91040..c08c187 100644
  /***********************************************************************
   *           x11drv_surface_flush
   */
-@@ -1829,6 +1880,12 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+@@ -1829,6 +1881,12 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
                  ptr[x] |= alpha_bits;
      }
  
@@ -103,7 +113,7 @@ index 1f91040..c08c187 100644
      if (shape_changed)
      {
  #ifdef HAVE_LIBXSHAPE
-@@ -1848,6 +1905,13 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+@@ -1848,6 +1906,13 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
  #endif /* HAVE_LIBXSHAPE */
      }
  
@@ -117,7 +127,7 @@ index 1f91040..c08c187 100644
      if (!put_shm_image( ximage, &surface->image->shminfo, surface->window, surface->gc, rect, dirty ))
          XPutImage( gdi_display, surface->window, surface->gc, ximage, dirty->left,
                     dirty->top, rect->left + dirty->left, rect->top + dirty->top,
-@@ -1868,6 +1932,7 @@ static void x11drv_surface_destroy( struct window_surface *window_surface )
+@@ -1868,6 +1933,7 @@ static void x11drv_surface_destroy( struct window_surface *window_surface )
      TRACE( "freeing %p\n", surface );
      if (surface->gc) XFreeGC( gdi_display, surface->gc );
      if (surface->image) x11drv_image_destroy( surface->image );
@@ -125,7 +135,7 @@ index 1f91040..c08c187 100644
  }
  
  static const struct window_surface_funcs x11drv_surface_funcs =
-@@ -1878,6 +1943,33 @@ static const struct window_surface_funcs x11drv_surface_funcs =
+@@ -1878,6 +1944,33 @@ static const struct window_surface_funcs x11drv_surface_funcs =
      .destroy = x11drv_surface_destroy
  };
  
@@ -159,7 +169,7 @@ index 1f91040..c08c187 100644
  /***********************************************************************
   *           create_surface
   */
-@@ -1980,21 +2072,28 @@ BOOL X11DRV_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surface_re
+@@ -1980,21 +2073,28 @@ BOOL X11DRV_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surface_re
          /* re-create window surface is window has changed, which can happen when changing visual */
          TRACE( "re-creating hwnd %p surface with new window %lx\n", data->hwnd, data->whole_window );
      }

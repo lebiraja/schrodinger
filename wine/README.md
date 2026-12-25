@@ -12,7 +12,7 @@ files are never changed.
 | [0004](patches/0004-win32u-HACK-Let-the-mouse-through-transparent-pixels.patch) | Invisible overlay windows took all mouse clicks. | Lets the mouse through fully transparent pixels, as Windows does. |
 | [0005](patches/0005-win32u-Fix-a-heap-overflow-when-loading-fonts-from-a.patch) | Wine wrote past the end of a buffer when a custom font folder was set, which Studio's fonts need. | Uses a buffer that's large enough. |
 
-They were made with AI help and haven't been sent to the Wine project.
+They haven't been sent to the Wine project yet.
 
 ## Build and test
 

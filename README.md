@@ -1,95 +1,99 @@
-# Schrodinger
+<div align="center">
 
-Run **UiPath Studio** on Linux through Wine, the way [Vinegar](https://vinegarhq.org) does it for
-Roblox Studio.
+<img src="logo.svg" width="112" alt="">
 
-UiPath doesn't support Studio on Linux. Schrodinger downloads the official Community installer from
-UiPath, sets it up in its own Wine prefix, and fixes the gaps on the Wine side. It never changes
-UiPath's files and doesn't include any of them.
+# Schrodinger: UiPath Studio on Linux
 
-> **Early and experimental.** Not affiliated with or endorsed by UiPath.
+**Install and run UiPath Studio on Ubuntu, Debian, Fedora or Arch with one command.**
 
-## Status
+[![test](https://github.com/lebiraja/schrodinger/actions/workflows/test.yml/badge.svg)](https://github.com/lebiraja/schrodinger/actions/workflows/test.yml)
+[![release](https://img.shields.io/github/v/release/lebiraja/schrodinger?color=58c9a3)](https://github.com/lebiraja/schrodinger/releases/latest)
+[![licence](https://img.shields.io/badge/licence-Apache--2.0-58c9a3)](LICENSE)
 
-Tested with Studio Community 26.0.180 and Wine 11.23 on CachyOS (GNOME, Wayland).
+[Install](docs/install.md) · [Use](docs/using.md) · [Troubleshooting](docs/troubleshooting.md) · [What's tested](docs/tested.md) · [How it works](docs/how-it-works.md)
 
-| Part | State |
-| --- | --- |
-| Installing Studio | Works |
-| Studio starts and shows its sign-in window | Works |
-| "Sign in" opens your browser | Works |
-| Returning from the browser to Studio | The link reaches Studio. A complete sign-in is **not tested yet**. |
-| Studio's main window, building and running a workflow | **Not tested yet**, this needs a sign-in |
-| Automating Linux apps | Not possible: Studio only sees Windows apps in the same Wine prefix |
-| "Windows - Legacy" projects | Don't work: they need .NET Framework parts that Wine Mono doesn't have |
-| UiPath's automatic updates | The updater starts, but installing an update is not tested |
+</div>
 
-Reports are welcome, including failures. Remove account details from logs before you post them.
+![UiPath Studio on Linux after running a workflow: the designer, and the Output panel with "Hello from Linux! 6 x 7 = 42"](docs/images/studio-run.png)
+
+UiPath Studio only exists for Windows. Schrodinger runs UiPath on Linux through Wine, the way
+[Vinegar](https://vinegarhq.org) does it for Roblox Studio. It downloads the official Community
+installer from UiPath, sets it up in its own folder, and brings a Wine build with the fixes Studio
+needs. UiPath's files are never changed, and none of them are in this repository.
+
+> [!NOTE]
+> This is a young, unofficial project. It isn't affiliated with or endorsed by UiPath, and UiPath
+> doesn't support Studio on Linux.
 
 ## Install
 
-You need a 64-bit x86 machine, Wine 11 or newer with 32-bit program support, `xdg-utils`, about
-10 GB of free disk space and Go 1.24 or newer to build. `xvfb-run` is optional and keeps setup
-windows hidden.
-
 ```sh
-go install github.com/lebiraja/schrodinger@latest
-schrodinger install
-schrodinger run
+curl -fsSL https://raw.githubusercontent.com/lebiraja/schrodinger/main/install.sh | sh
 ```
 
-`go install` puts the program in `~/go/bin`. If you move it later, run `schrodinger install` again to
-update the menu entry.
+You need a 64-bit x86 machine, glibc 2.36 or newer (Ubuntu 24.04, Debian 12, a current Fedora,
+Arch or openSUSE Tumbleweed) and 10 GB of free disk space. You don't need Wine or root. If a system
+package is missing, the installer shows the command that adds it.
+
+Then start **UiPath Studio (Schrodinger)** from your app menu, or run `schrodinger run`, click
+**Sign in**, and finish in your browser. A free UiPath account is enough.
+
+Prefer to read first? See the [script](install.sh) and the [installation guide](docs/install.md).
+
+## What works
+
+| | |
+| --- | --- |
+| ✅ | Installing Studio Community, starting it, signing in through your browser, staying signed in |
+| ✅ | Creating and opening projects, the designer, activity search, properties, variables |
+| ✅ | Building, debugging and running workflows in "Windows" projects |
+| ⚠️ | UiPath Assistant opens, but stays on its loading screen |
+| ❔ | UI automation of Windows programs, Excel and browser activities, publishing to Orchestrator, and UiPath's automatic updates aren't tested yet |
+| ❌ | Automating Linux apps. Studio only sees Windows programs in its own Wine prefix |
+| ❌ | "Windows - Legacy" projects. They need .NET Framework parts that Wine doesn't have |
+
+[What's tested](docs/tested.md) has the details, the screenshots and the exact versions.
+
+## Commands
 
 | Command | What it does |
 | --- | --- |
-| `schrodinger install` | Downloads and sets up Studio (about 700 MB) |
 | `schrodinger run` | Starts Studio |
-| `schrodinger assistant` | Starts UiPath Assistant |
-| `schrodinger stop` | Closes everything running in the prefix |
+| `schrodinger install` | Sets up Studio, or updates an existing setup |
+| `schrodinger stop` | Closes everything that runs in the prefix |
 | `schrodinger doctor` | Checks your machine and the install |
-| `schrodinger uninstall` | Removes Studio and keeps your projects |
+| `schrodinger uninstall` | Removes Studio and keeps your projects in `~/Schrodinger` |
 
-Set `SCHRODINGER_WINE` to use a different `wine` program.
+To update, run the install command again.
 
-## Where things go
+## Questions
 
-| Path | Contents |
-| --- | --- |
-| `~/Schrodinger` | Your projects. Studio sees this folder as Documents. |
-| `~/.local/share/schrodinger` | The Wine prefix with Studio |
-| `~/.cache/schrodinger` | Downloaded installers |
-| `~/.local/state/schrodinger` | Logs |
+**Can UiPath Studio run on Linux?** Not officially. With Schrodinger it does: Studio Community starts,
+signs in, and builds and runs workflows. See [what's tested](docs/tested.md).
 
-Wine normally gives Windows programs your whole disk. Schrodinger removes those links, so Studio sees
-only its own drive, `~/Schrodinger` and your font folders. This prevents accidents, but **it is not a
-security sandbox**: a program that knows it runs in Wine can still reach your files.
+**Do I need a virtual machine or a Windows licence?** No. Studio runs through Wine, and Schrodinger
+brings its own Wine build.
 
-## How it works
+**What about UiPath's own Linux robot?** UiPath offers a Linux robot in containers that runs
+cross-platform automations. It has no Studio, so you can't design workflows with it. Schrodinger is for
+the desktop Studio.
 
-1. Creates a Wine prefix and installs Wine Mono, which UiPath's installer needs.
-2. Adds a patched `taskschd.dll`. Wine doesn't implement enough of the Windows Task Scheduler, which
-   makes the installer fail and undo itself. See [wine/](wine/README.md).
-3. Runs UiPath's installer with its telemetry option off. This covers the installer only. Studio has
-   its own privacy settings.
-4. Adds a menu entry that also receives UiPath's sign-in links from the browser.
+**Can I automate Linux programs with it?** No, only what's inside the Wine prefix: files, data, web
+requests and Windows programs.
 
 ## UiPath's terms
 
-You need your own UiPath account, and UiPath's licence applies to Studio. Community has limits on
-commercial use. Read [UiPath's legal terms](https://www.uipath.com/legal/trust-and-security/legal-terms) before using it for work.
+You use your own UiPath account, and UiPath's licence applies to Studio. The Community edition has
+limits on commercial use, so read [UiPath's legal terms](https://www.uipath.com/legal/trust-and-security/legal-terms)
+before you use it for work.
 
-## Development
+## Contributing
 
-```sh
-go test ./...   # the launcher, doesn't need Wine
-wine/test.sh    # the patched DLLs, needs Wine and its development tools
-go build .
-```
-
-Neither covers the real install, so also run `schrodinger install` on a clean setup before releasing.
+Reports from other distributions, desktops and graphics cards help the most, including the ones where
+it fails. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
-[Apache-2.0](LICENSE), except the `wine/` folder, which is
-[LGPL-2.1-or-later](wine/COPYING.LIB) like Wine itself.
+[Apache-2.0](LICENSE), except the `wine/` folder and the Wine builds, which are
+[LGPL-2.1-or-later](wine/COPYING.LIB) like Wine itself. UiPath and UiPath Studio are trademarks of
+UiPath.

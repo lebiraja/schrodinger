@@ -1,0 +1,17 @@
+name: It works (or partly works)
+description: Tell others what you tested, so the table in docs/tested.md can grow
+labels: [test report]
+body:
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, desktop and graphics card
+    validations:
+      required: true
+  - type: textarea
+    id: tested
+    attributes:
+      label: What did you test, and what was the result?
+      placeholder: Install, sign in, run a workflow, Excel activities...
+    validations:
+      required: true
