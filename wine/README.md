@@ -28,7 +28,7 @@ wine/test.sh    # tests the patches in a throwaway prefix
 To try a build with Studio:
 
 ```sh
-SCHRODINGER_WINE=$PWD/wine/out/schrodinger-wine-11.23-1/bin/wine schrodinger run
+SCHRODINGER_WINE=$PWD/wine/out/schrodinger-wine-11.23-2/bin/wine schrodinger run
 ```
 
 ## Publish a new build

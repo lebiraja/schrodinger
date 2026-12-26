@@ -5,7 +5,7 @@ Everything here was really done, on the versions listed. If it isn't listed, ass
 ## Studio
 
 CachyOS (Arch based), GNOME on Wayland through XWayland, NVIDIA and Intel graphics, December 2026.
-Studio Community 26.0.180, Schrodinger's Wine 11.23-1.
+Studio Community 26.0.180, Schrodinger's Wine 11.23-2.
 
 | Test | Result |
 | --- | --- |
@@ -47,7 +47,10 @@ doctor` finds no problems afterwards, and the Wine build starts Windows programs
 | Arch Linux | 2.44 | ✅ |
 | openSUSE Tumbleweed | 2.44 | ⚠️ Works without `xvfb-run`. With it, setup hangs. |
 
-Studio itself was only used on CachyOS.
+On Ubuntu 24.04, Studio was also installed from scratch, which took 2 min 15 s with the files already
+downloaded, and it opened its sign-in window. Signing in and building workflows was only tested on CachyOS.
+
+![Studio's sign-in window in a clean Ubuntu 24.04 container](images/ubuntu-sign-in.png)
 
 ## Not tested yet
 

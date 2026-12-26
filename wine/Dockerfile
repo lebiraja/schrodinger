@@ -2,7 +2,7 @@
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
       gcc g++ make flex bison pkg-config gettext xz-utils patch file ca-certificates \
-      gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 \
+      gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 g++-mingw-w64-x86-64 g++-mingw-w64-i686 \
       libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev libxfixes-dev \
       libxrender-dev libxcomposite-dev libxinerama-dev libxxf86vm-dev libfreetype-dev \
       libfontconfig-dev libgnutls28-dev libegl-dev libgl-dev libvulkan-dev libdbus-1-dev \

@@ -15,13 +15,13 @@ import (
 
 // wineRelease names Schrodinger's own Wine build: official Wine plus the patches in the wine
 // folder. Studio needs fixes in parts of Wine that can't be replaced inside a prefix.
-const wineRelease = "11.23-1"
+const wineRelease = "11.23-2"
 
 var wineBuild = download{
 	name:   "Wine " + wineRelease,
 	url:    "https://github.com/lebiraja/schrodinger/releases/download/wine-" + wineRelease + "/schrodinger-wine-" + wineRelease + "-x86_64.tar.xz",
 	file:   "schrodinger-wine-" + wineRelease + "-x86_64.tar.xz",
-	sha256: "5ebfe6b1b904050678adff4734e95b65f3f0c2f8f0e1ed0345007a43f2ec6159",
+	sha256: "af41806faef09a14e2802d40dd87e634f7bbab067c7134e664a82bfe43f526be",
 	magic:  "\xfd7zXZ\x00",
 }
 

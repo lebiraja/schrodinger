@@ -37,6 +37,11 @@ if [ "$(cat "$out/stamp" 2>/dev/null)" != "$stamp" ]; then
     --without-capi --without-cups --without-ffmpeg --without-gphoto --without-gstreamer \
     --without-opencl --without-oss --without-pcap --without-pcsclite --without-sane \
     --without-usb --without-v4l2 CFLAGS=-O2 CROSSCFLAGS=-O2)
+  # Wine leaves out icu.dll without a word if there's no C++ compiler for it, and .NET needs it.
+  if grep -q "some modules won't be built" "$out/obj/config.log"; then
+    echo "configure left out some modules, see $out/obj/config.log" >&2
+    exit 1
+  fi
   # Debian 12's 32-bit MinGW GCC crashes on these two files at -O2.
   for f in dlls/oleaut32/i386-windows/vartype.o libs/faudio/i386-windows/src/FAudio_internal_simd.o; do
     echo "$f: i386_CFLAGS = -Os" >> "$out/obj/Makefile"

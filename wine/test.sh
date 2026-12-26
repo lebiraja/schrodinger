@@ -26,5 +26,7 @@ run() { # architecture, program, libraries
 }
 run i686 taskschd_test -lole32 -loleaut32 -luuid
 run x86_64 taskschd_test -lole32 -loleaut32 -luuid
+run i686 icu_test
+run x86_64 icu_test
 run x86_64 window_test -lgdi32 -ldwrite -luuid
 exit $status
