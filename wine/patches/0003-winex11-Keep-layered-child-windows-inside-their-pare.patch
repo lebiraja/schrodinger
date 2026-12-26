@@ -1,0 +1,408 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lebi raja <130662829+lebiraja@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:42:10 +0530
+Subject: [PATCH 3/5] winex11: Keep layered child windows inside their parent's
+ X window.
+
+UiPath Studio draws its designer panels in another process, as layered child windows of the
+main window. Since Windows 8 a child window can be layered. Wine gave such a window either no
+X window at all, or a top-level one at coordinates relative to its parent.
+
+Create the X window inside the X window of the nearest ancestor that has one. Keep the contents
+of the surface when the X window is replaced, don't let the ancestor paint over it, and let the
+ancestor paint below it. Only top-level windows are blended by the compositor, so leave out the
+pixels that are mostly transparent.
+---
+ dlls/winex11.drv/bitblt.c      | 104 ++++++++++++++++++++++++++++++++-
+ dlls/winex11.drv/event.c       |   3 +-
+ dlls/winex11.drv/window.c      |  82 +++++++++++++++++++++++++-
+ dlls/winex11.drv/x11drv.h      |   4 ++
+ dlls/winex11.drv/x11drv_main.c |   3 +
+ server/window.c                |   2 +
+ 6 files changed, 192 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index 1f91040..221af45 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1589,6 +1589,9 @@ struct x11drv_window_surface
+     GC                    gc;
+     struct x11drv_image  *image;
+     BOOL                  byteswap;
++    BOOL                  clip_children;
++    BOOL                  hosted;        /* inside the X window of an ancestor */
++    BYTE                 *hosted_shape;  /* pixels that are opaque enough to be shown */
+ };
+ 
+ static struct x11drv_window_surface *get_x11_surface( struct window_surface *surface )
+@@ -1776,7 +1779,8 @@ static void x11drv_surface_set_clip( struct window_surface *window_surface, cons
+ 
+     TRACE( "surface %p, rects %p, count %u\n", surface, rects, count );
+ 
+-    if (!count)
++    /* a hosted window is always painted as a whole, and its clip region isn't updated with its size */
++    if (!count || surface->hosted)
+         XSetClipMask( gdi_display, surface->gc, None );
+     else if ((xrects = xrectangles_from_rects( rects, count )))
+     {
+@@ -1785,6 +1789,54 @@ static void x11drv_surface_set_clip( struct window_surface *window_surface, cons
+     }
+ }
+ 
++/***********************************************************************
++ *           update_hosted_shape
++ *
++ * The X server doesn't blend a window with its parent, only the compositor blends, and only
++ * top-level windows. Leave out the pixels that are mostly transparent so that the parent shows
++ * there, and make the others opaque. Returns TRUE if the shape has changed.
++ */
++static BOOL update_hosted_shape( struct x11drv_window_surface *surface, const RECT *dirty,
++                                 const BITMAPINFO *shape_info, const BYTE *shape_bits )
++{
++    UINT stride = shape_info->bmiHeader.biSizeImage / abs( shape_info->bmiHeader.biHeight );
++    XImage *ximage = surface->image->ximage;
++    BOOL changed = FALSE;
++    int x, y;
++
++    if (!surface->hosted_shape)
++    {
++        if (!(surface->hosted_shape = calloc( 1, shape_info->bmiHeader.biSizeImage ))) return FALSE;
++        changed = TRUE;
++    }
++
++    for (y = dirty->top; y < dirty->bottom; y++)
++    {
++        UINT32 *pixels = (UINT32 *)(ximage->data + y * ximage->bytes_per_line);
++        const BYTE *src = shape_bits + y * stride;
++        BYTE *dst = surface->hosted_shape + y * stride;
++
++        for (x = dirty->left; x < dirty->right; x++)
++        {
++            UINT32 pixel = pixels[x], alpha = pixel >> 24;
++            BYTE bit = 0x80 >> (x & 7), value = 0;
++
++            if (alpha >= 0x80 && (src[x / 8] & bit)) value = bit;
++            if (alpha >= 0x80 && alpha != 0xff)
++            {
++                UINT red = min( 255, ((pixel >> 16) & 0xff) * 255 / alpha );
++                UINT green = min( 255, ((pixel >> 8) & 0xff) * 255 / alpha );
++                UINT blue = min( 255, (pixel & 0xff) * 255 / alpha );
++                pixels[x] = 0xff000000 | (red << 16) | (green << 8) | blue;
++            }
++            if ((dst[x / 8] & bit) == value) continue;
++            dst[x / 8] ^= bit;
++            changed = TRUE;
++        }
++    }
++    return changed;
++}
++
+ /***********************************************************************
+  *           x11drv_surface_flush
+  */
+@@ -1829,6 +1881,12 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+                 ptr[x] |= alpha_bits;
+     }
+ 
++    if (surface->hosted && shape_bits && alpha_mask == 0xff000000 && ximage->bits_per_pixel == 32)
++    {
++        if (update_hosted_shape( surface, dirty, shape_info, shape_bits )) shape_changed = TRUE;
++        if (surface->hosted_shape) shape_bits = surface->hosted_shape;
++    }
++
+     if (shape_changed)
+     {
+ #ifdef HAVE_LIBXSHAPE
+@@ -1848,6 +1906,13 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+ #endif /* HAVE_LIBXSHAPE */
+     }
+ 
++    /* don't paint over layered child windows, they aren't part of this surface */
++    if (!surface->clip_children && is_layered_child_host( window_surface->hwnd ))
++    {
++        XSetSubwindowMode( gdi_display, surface->gc, ClipByChildren );
++        surface->clip_children = TRUE;
++    }
++
+     if (!put_shm_image( ximage, &surface->image->shminfo, surface->window, surface->gc, rect, dirty ))
+         XPutImage( gdi_display, surface->window, surface->gc, ximage, dirty->left,
+                    dirty->top, rect->left + dirty->left, rect->top + dirty->top,
+@@ -1868,6 +1933,7 @@ static void x11drv_surface_destroy( struct window_surface *window_surface )
+     TRACE( "freeing %p\n", surface );
+     if (surface->gc) XFreeGC( gdi_display, surface->gc );
+     if (surface->image) x11drv_image_destroy( surface->image );
++    free( surface->hosted_shape );
+ }
+ 
+ static const struct window_surface_funcs x11drv_surface_funcs =
+@@ -1878,6 +1944,33 @@ static const struct window_surface_funcs x11drv_surface_funcs =
+     .destroy = x11drv_surface_destroy
+ };
+ 
++/***********************************************************************
++ *           copy_layered_surface
++ *
++ * A layered window keeps its contents when its X window has to be replaced, for instance when
++ * it gets a new parent. The application only sends what changed since its last update.
++ */
++static void copy_layered_surface( struct window_surface *dst, struct window_surface *src )
++{
++    XImage *dst_image = get_x11_surface( dst )->image->ximage, *src_image = get_x11_surface( src )->image->ximage;
++    int y, height = min( dst_image->height, src_image->height );
++    int width = min( dst_image->width, src_image->width );
++
++    if (!src->alpha_mask || dst_image->bits_per_pixel != 32 || src_image->bits_per_pixel != 32) return;
++
++    pthread_mutex_lock( &src->mutex );
++    if (width != dst_image->width || height != dst_image->height)
++        memset( dst_image->data, 0, dst_image->bytes_per_line * dst_image->height );
++    for (y = 0; y < height; y++)
++        memcpy( dst_image->data + y * dst_image->bytes_per_line,
++                src_image->data + y * src_image->bytes_per_line, width * 4 );
++    dst->alpha_mask = src->alpha_mask;
++    dst->alpha_bits = src->alpha_bits;
++    dst->color_key = src->color_key;
++    SetRect( &dst->bounds, 0, 0, dst_image->width, dst_image->height );
++    pthread_mutex_unlock( &src->mutex );
++}
++
+ /***********************************************************************
+  *           create_surface
+  */
+@@ -1980,21 +2073,28 @@ BOOL X11DRV_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surface_re
+         /* re-create window surface is window has changed, which can happen when changing visual */
+         TRACE( "re-creating hwnd %p surface with new window %lx\n", data->hwnd, data->whole_window );
+     }
+-    if (previous) window_surface_release( previous );
+ 
+     if (layered)
+     {
+         data->layered = TRUE;
+         if (!data->embedded && argb_visual.visualid) set_window_visual( data, &argb_visual, TRUE );
++        ensure_layered_child_window( data );
+     }
+     else if (enable_direct_drawing( data, layered ))
+     {
+         *surface = NULL;  /* indicate that we want to draw directly to the window */
++        if (previous) window_surface_release( previous );
+         goto done; /* draw directly to the window */
+     }
+ 
+     *surface = create_surface( data->hwnd, data->whole_window, &data->vis, surface_rect,
+                                layered ? data->use_alpha : FALSE );
++    if (layered && *surface)
++    {
++        get_x11_surface( *surface )->hosted = data->hosted;
++        if (previous && previous->funcs == &x11drv_surface_funcs) copy_layered_surface( *surface, previous );
++    }
++    if (previous) window_surface_release( previous );
+ 
+ done:
+     release_win_data( data );
+diff --git a/dlls/winex11.drv/event.c b/dlls/winex11.drv/event.c
+index bac8b4a..f5411b2 100644
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -989,7 +989,8 @@ static BOOL X11DRV_ConfigureNotify( HWND hwnd, XEvent *xev )
+     if (!event->send_event) pos = host_window_map_point( data->parent, event->x, event->y );
+     else if (is_virtual_desktop()) FIXME( "synthetic event mapping not implemented\n" );
+ 
+-    pos = root_to_virtual_screen( pos.x, pos.y );
++    if (data->hosted) pos.x = event->x, pos.y = event->y;  /* relative to the ancestor's X window */
++    else pos = root_to_virtual_screen( pos.x, pos.y );
+     if (size.cx == 1 && size.cy == 1 && IsRectEmpty( &data->rects.window )) size.cx = size.cy = 0;
+     SetRect( &rect, pos.x, pos.y, pos.x + size.cx, pos.y + size.cy );
+     window_configure_notify( data, event->serial, &rect );
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 1411401..decd06c 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -530,6 +530,8 @@ static int get_window_attributes( struct x11drv_win_data *data, XSetWindowAttrib
+     /* for transparent windows, exclude mouse events to allow mouse pass-through */
+     if (!(ex_style & WS_EX_TRANSPARENT)) attr->event_mask |= (PointerMotionMask | ButtonPressMask |
+                                                               ButtonReleaseMask | EnterWindowMask);
++    /* let keyboard events propagate to the X window which has the focus */
++    if (data->hosted) attr->event_mask &= ~(KeyPressMask | KeyReleaseMask | FocusChangeMask | KeymapStateMask);
+ 
+     return (CWSaveUnder | CWColormap | CWBorderPixel |
+             CWEventMask | CWBitGravity | CWBackingStore);
+@@ -1468,7 +1470,8 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+ 
+     if (old_rect->left != new_rect->left || old_rect->top != new_rect->top)
+     {
+-        POINT pt = virtual_screen_to_root( new_rect->left, new_rect->top );
++        POINT pt = {new_rect->left, new_rect->top};
++        if (!data->hosted) pt = virtual_screen_to_root( pt.x, pt.y );
+         changes.x = pt.x;
+         changes.y = pt.y;
+         mask |= CWX | CWY;
+@@ -1494,6 +1497,47 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+     if (mask & (CWWidth | CWHeight)) window_clear_padding( data );
+ }
+ 
++/***********************************************************************
++ *              get_layered_child_host
++ *
++ * Layered child windows are painted to an X window of their own. It lives inside the X window
++ * of the closest ancestor that has one, which may belong to another process, so that it moves,
++ * stacks and gets hidden together with it. Returns that X window, and the position in it of the
++ * parent's client area.
++ */
++static const WCHAR layered_child_host_prop[] =
++    {'_','_','w','i','n','e','_','x','1','1','_','l','a','y','e','r','e','d','_','h','o','s','t',0};
++
++/* check if an X window contains layered child windows, maybe of another process */
++BOOL is_layered_child_host( HWND hwnd )
++{
++    return !!NtUserGetProp( hwnd, layered_child_host_prop );
++}
++
++static Window get_layered_child_host( struct x11drv_win_data *data, POINT *offset )
++{
++    HWND hwnd, parent = NtUserGetAncestor( data->hwnd, GA_PARENT ), desktop = NtUserGetDesktopWindow();
++    UINT dpi = NtUserGetDpiForWindow( data->hwnd );
++    POINT pt = {0};
++    Window window;
++    RECT rect;
++
++    if (data->embedded || !parent || parent == desktop) return 0;
++
++    for (hwnd = parent; hwnd && hwnd != desktop; hwnd = NtUserGetAncestor( hwnd, GA_PARENT ))
++    {
++        if (!(window = X11DRV_get_whole_window( hwnd ))) continue;
++        if (!NtUserGetWindowRect( hwnd, &rect, dpi )) return 0;
++        NtUserMapWindowPoints( parent, 0, &pt, 1, dpi );
++        offset->x = pt.x - rect.left;
++        offset->y = pt.y - rect.top;
++        if (!data->hosted) NtUserSetProp( hwnd, layered_child_host_prop, (HANDLE)1 );
++        return window;
++    }
++
++    return 0;
++}
++
+ /***********************************************************************
+  *     update_net_wm_states
+  */
+@@ -2192,6 +2236,12 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+     if (data->is_offscreen) OffsetRect( &new_rect, window_rect.left - old_rects->window.left,
+                                         window_rect.top - old_rects->window.top );
+ 
++    if (data->hosted)
++    {
++        POINT offset;
++        if (get_layered_child_host( data, &offset )) OffsetRect( &new_rect, offset.x, offset.y );
++    }
++
+     window_set_config( data, new_rect, above );
+ }
+ 
+@@ -2435,6 +2485,8 @@ Window create_client_window( HWND hwnd, RECT client_rect, const XVisualInfo *vis
+ }
+ 
+ 
++BOOL has_hosted_windows = FALSE;
++
+ /**********************************************************************
+  *		create_whole_window
+  *
+@@ -2449,8 +2501,12 @@ static void create_whole_window( struct x11drv_win_data *data )
+     BYTE alpha;
+     DWORD layered_flags;
+     HRGN win_rgn;
++    Window host;
+     POINT pos;
+ 
++    if ((host = get_layered_child_host( data, &pos ))) has_hosted_windows = TRUE;
++    data->hosted = !!host;
++
+     if ((win_rgn = NtGdiCreateRectRgn( 0, 0, 0, 0 )) &&
+         NtUserGetWindowRgnEx( data->hwnd, win_rgn, 0 ) == ERROR)
+     {
+@@ -2471,8 +2527,13 @@ static void create_whole_window( struct x11drv_win_data *data )
+     if (!(cy = data->rects.visible.bottom - data->rects.visible.top)) cy = 1;
+     else if (cy > 65535) cy = 65535;
+ 
+-    pos = virtual_screen_to_root( data->rects.visible.left, data->rects.visible.top );
+-    data->whole_window = XCreateWindow( data->display, root_window, pos.x, pos.y,
++    if (host)
++    {
++        pos.x += data->rects.visible.left;
++        pos.y += data->rects.visible.top;
++    }
++    else pos = virtual_screen_to_root( data->rects.visible.left, data->rects.visible.top );
++    data->whole_window = XCreateWindow( data->display, host ? host : root_window, pos.x, pos.y,
+                                         cx, cy, 0, data->vis.depth, InputOutput,
+                                         data->vis.visual, mask, &attr );
+     if (!data->whole_window) goto done;
+@@ -2596,6 +2657,21 @@ void set_window_visual( struct x11drv_win_data *data, const XVisualInfo *vis, BO
+ }
+ 
+ 
++/**********************************************************************
++ *		ensure_layered_child_window
++ *
++ * A window loses its X window when it becomes a child window, but it needs one again
++ * if it is layered. Top-level windows always have one.
++ */
++void ensure_layered_child_window( struct x11drv_win_data *data )
++{
++    POINT offset;
++
++    if (data->whole_window || data->embedded) return;
++    if (get_layered_child_host( data, &offset )) create_whole_window( data );
++}
++
++
+ /*****************************************************************
+  *		SetWindowText   (X11DRV.@)
+  */
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index b1d058f..03fa67c 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -687,6 +687,7 @@ struct x11drv_win_data
+     UINT        embedded : 1;   /* is window an XEMBED client? */
+     UINT        shaped : 1;     /* is window using a custom region shape? */
+     UINT        layered : 1;    /* is window layered and with valid attributes? */
++    UINT        hosted : 1;     /* is whole_window a child of an ancestor's X window? */
+     UINT        use_alpha : 1;  /* does window use an alpha channel? */
+     UINT        skip_taskbar : 1; /* does window should be deleted from taskbar */
+     UINT        add_taskbar : 1; /* does window should be added to taskbar regardless of style */
+@@ -720,6 +721,9 @@ extern void release_win_data( struct x11drv_win_data *data );
+ extern void set_window_parent( struct x11drv_win_data *data, Window parent );
+ extern Window X11DRV_get_whole_window( HWND hwnd );
+ extern Window get_dummy_parent(void);
++extern BOOL has_hosted_windows;
++extern void ensure_layered_child_window( struct x11drv_win_data *data );
++extern BOOL is_layered_child_host( HWND hwnd );
+ 
+ extern BOOL window_is_reparenting( HWND hwnd );
+ extern BOOL window_should_take_focus( HWND hwnd, Time time );
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index 7c6f50c..f00f68e 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -208,6 +208,9 @@ static inline BOOL ignore_error( Display *display, XErrorEvent *event )
+         (event->error_code == BadMatch ||
+          event->error_code == BadWindow)) return TRUE;
+ 
++    /* hosted windows are destroyed by the X server together with their ancestor's window */
++    if (has_hosted_windows && (event->error_code == BadWindow || event->error_code == BadDrawable)) return TRUE;
++
+     /* the clipboard display interacts with external windows, ignore all errors */
+     if (display == clipboard_display) return TRUE;
+ 
+diff --git a/server/window.c b/server/window.c
+index 086a77b..a385525 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -1267,6 +1267,8 @@ static struct region *clip_children( struct window *parent, struct window *last,
+     {
+         if (ptr == last) break;
+         if (!is_visible( ptr ) || is_transparent( ptr )) continue;
++        /* windows that use UpdateLayeredWindow are composed on top of what is below them */
++        if (is_layered( ptr ) && !ptr->is_layered) continue;
+         set_region_rect( tmp, &ptr->visible_rect );
+         if (ptr->win_region && !intersect_window_region( tmp, ptr ))
+         {

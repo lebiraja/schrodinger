@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Problems with UiPath itself
+    url: https://forum.uipath.com
+    about: Questions about activities, accounts or licences belong in UiPath's forum. It doesn't support Studio on Linux.

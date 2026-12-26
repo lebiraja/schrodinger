@@ -8,9 +8,10 @@ import (
 // paths holds every location Schrodinger writes to.
 type paths struct {
 	home     string
-	data     string // Wine prefix and install marker
+	data     string // Wine build and prefix
 	cache    string // downloaded installers
 	state    string // logs
+	share    string // the user's data folder, for the menu entry and icon
 	apps     string // .desktop files
 	projects string // host folder shown to Studio as "Documents"
 }
@@ -35,13 +36,18 @@ func newPaths(getenv func(string) string) (paths, error) {
 		data:     filepath.Join(share, "schrodinger"),
 		cache:    filepath.Join(xdg("XDG_CACHE_HOME", ".cache"), "schrodinger"),
 		state:    filepath.Join(xdg("XDG_STATE_HOME", ".local/state"), "schrodinger"),
+		share:    share,
 		apps:     filepath.Join(share, "applications"),
 		projects: filepath.Join(home, "Schrodinger"),
 	}, nil
 }
 
-func (p paths) prefix() string  { return filepath.Join(p.data, "prefix") }
-func (p paths) driveC() string  { return filepath.Join(p.prefix(), "drive_c") }
+func (p paths) wine() string   { return filepath.Join(p.data, "wine-"+wineRelease) }
+func (p paths) prefix() string { return filepath.Join(p.data, "prefix") }
+func (p paths) driveC() string { return filepath.Join(p.prefix(), "drive_c") }
+func (p paths) icon() string {
+	return filepath.Join(p.share, "icons", "hicolor", "scalable", "apps", "schrodinger.svg")
+}
 func (p paths) staging() string { return filepath.Join(p.driveC(), "schrodinger") }
 func (p paths) studioDir() string {
 	return filepath.Join(p.driveC(), "Program Files", "UiPath", "Studio")

@@ -16,11 +16,8 @@ import (
 const installLog = "studio-install.log"
 
 func install(ctx context.Context, p paths, out io.Writer) error {
-	if p.installed() {
-		fmt.Fprintln(out, "Studio is already installed. Start it with: schrodinger run")
-		return installDesktopEntry(p)
-	}
-	if exists(p.prefix()) {
+	installed := p.installed()
+	if !installed && exists(p.prefix()) {
 		return fmt.Errorf("an unfinished install is in %s\nRemove it with `schrodinger uninstall`, then try again", p.prefix())
 	}
 	if problems := checkHost(p); len(problems) > 0 {
@@ -35,8 +32,23 @@ func install(ctx context.Context, p paths, out io.Writer) error {
 	}
 	defer log.Close()
 
-	fmt.Fprintln(out, "[1/4] Downloading from UiPath and WineHQ")
 	client := &http.Client{}
+	if installed {
+		fmt.Fprintln(out, "Studio is already installed. Bringing its Wine build and settings up to date.")
+		if err := ensureWine(ctx, client, p, out); err != nil {
+			return err
+		}
+		if err := finish(ctx, p, log); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Done. Start Studio from your app menu or with: schrodinger run")
+		return nil
+	}
+
+	fmt.Fprintln(out, "[1/4] Downloading Wine, Wine Mono and UiPath Studio (about 800 MB)")
+	if err := ensureWine(ctx, client, p, out); err != nil {
+		return err
+	}
 	files := make([]string, 0, 2)
 	for _, d := range []download{monoMSI, studioMSI} {
 		f, err := fetch(ctx, client, d, p.cache, out)
@@ -72,11 +84,22 @@ func install(ctx context.Context, p paths, out io.Writer) error {
 	}
 
 	fmt.Fprintln(out, "[4/4] Adding the menu entry and sign-in links")
-	if err := installDesktopEntry(p); err != nil {
+	if err := finish(ctx, p, log); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Done. Start Studio from your app menu or with: schrodinger run\nYour projects are kept in %s\n", p.projects)
 	return nil
+}
+
+// finish applies everything that a later version of Schrodinger may want to change.
+func finish(ctx context.Context, p paths, log io.Writer) error {
+	if err := mapFonts(p); err != nil {
+		return fmt.Errorf("map fonts: %w", err)
+	}
+	if err := applySettings(ctx, p, log); err != nil {
+		return fmt.Errorf("apply settings: %w", err)
+	}
+	return installDesktopEntry(p)
 }
 
 // msi copies an installer into the prefix, which can't see the host's files, and runs it.
@@ -89,12 +112,12 @@ func msi(ctx context.Context, p paths, log io.Writer, file string, args ...strin
 	defer os.Remove(inside)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	cmd := hidden(ctx, append([]string{"msiexec", "/i", `C:\schrodinger\` + name}, args...)...)
+	cmd := hidden(ctx, p, append([]string{"msiexec", "/i", `C:\schrodinger\` + name}, args...)...)
 	cmd.Dir = p.staging()
 	// Without winedbg, a crash ends the program instead of leaving it hanging in the debugger.
 	cmd.Env = wineEnv(os.Environ(), p, "mshtml=;winedbg.exe=d")
 	cmd.Stdout, cmd.Stderr = log, log
-	return cmd.Run()
+	return runStep(p, cmd)
 }
 
 func copyFile(src, dst string) error {

@@ -1,0 +1,34 @@
+name: Problem
+description: Something doesn't work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove your user name, e-mail address and any `token` or `code` values from logs and screenshots.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: List the steps. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `schrodinger version` and `schrodinger doctor`
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, desktop and graphics card
+      placeholder: Fedora 43, GNOME on Wayland, AMD RX 7600
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The last lines of `~/.local/state/schrodinger/install.log` or `run.log`
+      render: text

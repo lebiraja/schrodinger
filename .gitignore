@@ -5,3 +5,4 @@
 *.nupkg
 *.log
 prefix/
+/wine/out/
