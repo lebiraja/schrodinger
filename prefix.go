@@ -52,8 +52,11 @@ func createPrefix(ctx context.Context, p paths, log io.Writer) error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("create Wine prefix: %w", err)
 	}
-	if err := wineserver(p, "-w"); err != nil {
-		return fmt.Errorf("wait for Wine: %w", err)
+	// wineboot is done, so end Wine's services. Waiting for them with -w can take forever, because
+	// some of them start again after the virtual display is gone.
+	var exit *exec.ExitError
+	if err := wineserver(p, "-k"); err != nil && !errors.As(err, &exit) {
+		return fmt.Errorf("stop Wine: %w", err)
 	}
 	if err := isolate(p); err != nil {
 		return fmt.Errorf("isolate Wine prefix: %w", err)

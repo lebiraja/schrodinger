@@ -520,3 +520,24 @@ func TestPackageCommand(t *testing.T) {
 		t.Errorf("unknown distribution: got %q", got)
 	}
 }
+
+// Waiting for Wine's services instead of ending them made the install hang on Ubuntu.
+func TestCreatePrefixDoesNotWaitForServices(t *testing.T) {
+	p := testPaths(t)
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	for name, script := range map[string]string{
+		"wine":       "#!/bin/sh\nmkdir -p \"$WINEPREFIX/dosdevices\" \"$WINEPREFIX/drive_c/users\"\n",
+		"wineserver": "#!/bin/sh\necho \"$1\" >> '" + log + "'\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("SCHRODINGER_WINE", filepath.Join(dir, "wine"))
+	t.Setenv("PATH", "/usr/bin:/bin")
+	_ = createPrefix(context.Background(), p, io.Discard) // the stub prefix is incomplete
+	if got, _ := os.ReadFile(log); string(got) != "-k\n" {
+		t.Errorf("wineserver was called with %q, want -k", got)
+	}
+}
