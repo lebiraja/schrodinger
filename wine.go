@@ -210,5 +210,5 @@ func applySettings(ctx context.Context, p paths, log io.Writer) error {
 	cmd.Dir = p.driveC()
 	cmd.Env = wineEnv(os.Environ(), p, "")
 	cmd.Stdout, cmd.Stderr = log, log
-	return cmd.Run()
+	return runStep(p, cmd)
 }

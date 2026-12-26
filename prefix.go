@@ -42,6 +42,22 @@ func hidden(ctx context.Context, p paths, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, args[0], args[1:]...)
 }
 
+// runStep runs a hidden command, then ends Wine. Otherwise Wine's desktop process stays attached
+// to the virtual display that just closed, and the next program waits for it forever.
+// If Wine was already running, for example because Studio is open, it's left alone.
+func runStep(p paths, cmd *exec.Cmd) error {
+	busy := exists(p.prefix()) && wineserver(p, "-k0") == nil
+	err := cmd.Run()
+	if busy {
+		return err
+	}
+	var exit *exec.ExitError
+	if stop := wineserver(p, "-k"); stop != nil && !errors.As(stop, &exit) {
+		err = errors.Join(err, fmt.Errorf("stop Wine: %w", stop))
+	}
+	return err
+}
+
 func createPrefix(ctx context.Context, p paths, log io.Writer) error {
 	if err := os.MkdirAll(p.data, 0o755); err != nil {
 		return err
@@ -49,14 +65,8 @@ func createPrefix(ctx context.Context, p paths, log io.Writer) error {
 	cmd := hidden(ctx, p, "wineboot", "-i")
 	cmd.Env = wineEnv(os.Environ(), p, "mscoree=;mshtml=") // no Mono or Gecko prompts
 	cmd.Stdout, cmd.Stderr = log, log
-	if err := cmd.Run(); err != nil {
+	if err := runStep(p, cmd); err != nil {
 		return fmt.Errorf("create Wine prefix: %w", err)
-	}
-	// wineboot is done, so end Wine's services. Waiting for them with -w can take forever, because
-	// some of them start again after the virtual display is gone.
-	var exit *exec.ExitError
-	if err := wineserver(p, "-k"); err != nil && !errors.As(err, &exit) {
-		return fmt.Errorf("stop Wine: %w", err)
 	}
 	if err := isolate(p); err != nil {
 		return fmt.Errorf("isolate Wine prefix: %w", err)

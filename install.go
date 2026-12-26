@@ -117,7 +117,7 @@ func msi(ctx context.Context, p paths, log io.Writer, file string, args ...strin
 	// Without winedbg, a crash ends the program instead of leaving it hanging in the debugger.
 	cmd.Env = wineEnv(os.Environ(), p, "mshtml=;winedbg.exe=d")
 	cmd.Stdout, cmd.Stderr = log, log
-	return cmd.Run()
+	return runStep(p, cmd)
 }
 
 func copyFile(src, dst string) error {
