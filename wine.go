@@ -21,7 +21,7 @@ var wineBuild = download{
 	name:   "Wine " + wineRelease,
 	url:    "https://github.com/lebiraja/schrodinger/releases/download/wine-" + wineRelease + "/schrodinger-wine-" + wineRelease + "-x86_64.tar.xz",
 	file:   "schrodinger-wine-" + wineRelease + "-x86_64.tar.xz",
-	sha256: "WINE_SHA256",
+	sha256: "5ebfe6b1b904050678adff4734e95b65f3f0c2f8f0e1ed0345007a43f2ec6159",
 	magic:  "\xfd7zXZ\x00",
 }
 

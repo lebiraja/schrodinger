@@ -30,7 +30,7 @@ Studio is a WPF program that puts panels from a second process into its main win
 11.23 shows them in the wrong place, or not at all, and sends clicks to invisible windows. The fixes are
 in Wine's X11 driver, `win32u` and `wineserver`, and those can't be replaced inside a prefix. So
 Schrodinger ships a complete build. [wine/README.md](https://github.com/lebiraja/schrodinger/blob/main/wine/README.md) describes each patch, and
-GitHub Actions builds it from the official source.
+`wine/build.sh` builds it from the official source in Docker.
 
 Three registry settings do the rest: WPF draws without the GPU, Arial gets a substitute if it's
 missing, and Wine's own fonts are loaded from a folder with a drive letter.
